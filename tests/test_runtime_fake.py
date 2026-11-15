@@ -6,7 +6,7 @@ import unittest
 from tests import support  # noqa: F401  (puts src on the path)
 from jdub import JdubError
 from jdub.runtime import ContainerSpec
-from jdub.runtime_fake import FakeRuntime
+from jdub.runtime_fake import REFUSES_K3S_KUBECTL, FakeRuntime
 
 LABELS = {"io.jdub.cluster": "k", "io.jdub.managed": "true"}
 
@@ -334,7 +334,7 @@ class ClusterAnswerTests(unittest.TestCase):
         """
         rt = FakeRuntime(images=["img"], ready_after=2)
         self.nodes(rt, 1)
-        looks = [rt.exec("s1", ["k3s", "kubectl", "get", "nodes", "--no-headers"]).out.split()[1] for _ in range(4)]
+        looks = [rt.exec("s1", ["kubectl", "get", "nodes", "--no-headers"]).out.split()[1] for _ in range(4)]
         self.assertEqual(looks, ["NotReady", "NotReady", "Ready", "Ready"])
 
     def test_never_ready(self):
@@ -352,8 +352,8 @@ class ClusterAnswerTests(unittest.TestCase):
         """
         rt = FakeRuntime(images=["img"], never_ready=True)
         self.nodes(rt, 1)
-        self.assertIn("NotReady", rt.exec("s1", ["k3s", "kubectl", "get", "nodes", "--no-headers"]).out)
-        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "-n", "kube-system", "get", "deploy", "coredns", "-o", "jsonpath={.status.readyReplicas}"]).out, "")
+        self.assertIn("NotReady", rt.exec("s1", ["kubectl", "get", "nodes", "--no-headers"]).out)
+        self.assertEqual(rt.exec("s1", ["kubectl", "-n", "kube-system", "get", "deploy", "coredns", "-o", "jsonpath={.status.readyReplicas}"]).out, "")
 
     def test_three_servers_need_two(self):
         """The API answers while two of three run, and not with one.
@@ -370,12 +370,39 @@ class ClusterAnswerTests(unittest.TestCase):
         """
         rt = FakeRuntime(images=["img"])
         self.nodes(rt, 3)
-        get = ["k3s", "kubectl", "get", "--raw", "/readyz"]
+        get = ["kubectl", "get", "--raw", "/readyz"]
         self.assertEqual(rt.exec("s2", get).out, "ok")
         rt.stop("s1")
         self.assertEqual(rt.exec("s2", get).out, "ok")
         rt.stop("s3")
         self.assertIn("refused", rt.exec("s2", get).err)
+
+    def test_the_k3s_kubectl_form_is_refused_as_the_real_image_refuses_it(self):
+        """The old `k3s kubectl` form fails with the real image's words; only `kubectl` answers.
+
+        The first real run of JDUB used the old form and got "unknown command" for 300 seconds, while
+        a stand-in that accepted it let every test pass. The stand-in has to fail as the image does.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.nodes - Make and start count servers of one cluster.
+            self.assertEqual
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"], ready_after=0)
+        self.nodes(rt, 1)
+        old = rt.exec("s1", ["k3s", "kubectl", "get", "nodes", "--no-headers"])
+        self.assertEqual((old.code, old.out, old.err), (1, "", REFUSES_K3S_KUBECTL))
+        self.assertEqual(REFUSES_K3S_KUBECTL, 'error: unknown command "kubectl" for "kubectl"')
+        new = rt.exec("s1", ["kubectl", "get", "nodes", "--no-headers"])
+        self.assertEqual(new.code, 0)
+        self.assertIn("s1", new.out)
+        raw = rt.exec("s1", ["k3s", "kubectl", "get", "--raw", "/readyz"])
+        self.assertEqual((raw.code, raw.err), (1, REFUSES_K3S_KUBECTL))
 
     def test_configmap_lives_in_the_volume(self):
         """What is written survives a stop and a start, and is gone when the volume is removed and made again.
@@ -392,15 +419,15 @@ class ClusterAnswerTests(unittest.TestCase):
         """
         rt = FakeRuntime(images=["img"])
         self.nodes(rt, 1)
-        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "create", "configmap", "m"]).code, 0)
+        self.assertEqual(rt.exec("s1", ["kubectl", "create", "configmap", "m"]).code, 0)
         rt.stop("s1")
         rt.start("s1")
-        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "get", "configmap", "m", "-o", "name"]).out, "configmap/m\n")
+        self.assertEqual(rt.exec("s1", ["kubectl", "get", "configmap", "m", "-o", "name"]).out, "configmap/m\n")
         rt.remove("s1")
         rt.volume_remove("s1-data")
         make(rt, "s1", volumes=[("s1-data", "/var/lib/rancher/k3s", False)])
         rt.start("s1")
-        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "get", "configmap", "m", "-o", "name"]).code, 1)
+        self.assertEqual(rt.exec("s1", ["kubectl", "get", "configmap", "m", "-o", "name"]).code, 1)
 
 
 class NetworkAnswerTests(unittest.TestCase):

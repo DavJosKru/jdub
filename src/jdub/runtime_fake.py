@@ -27,6 +27,8 @@ FAKE_AIRGAP = b"fake k3s system images"
 KUBELET_DIR = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/"       # where k3s reads the kubelet's settings from (k3s 1.32 and later)
 REFUSAL = ("Error: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1. "
            "cgroup v1 support is unsupported and will be removed in a future release, path: &TypeMeta{Kind:,APIVersion:,}")
+# What the rancher/k3s image answers to `k3s kubectl ...` (seen in the second real run; k3s discussion 8715): the `kubectl` link inside the image is the form that works.
+REFUSES_K3S_KUBECTL = 'error: unknown command "kubectl" for "kubectl"'
 # What k3s 1.36 wrote on a cgroup v1 host (shortened, from a real log): warnings and a retry first, then the kubelet's refusal and the shutdown it
 # causes, then a long tail of lines about something else, so that a test sees the reason is not among the last lines.
 K3S_REFUSES = (
@@ -73,7 +75,7 @@ class FakeRuntime:
     name = "fake"
 
     def __init__(self, path: str = "", images: Iterable[str] = (), fail: Iterable[str] = (), ready_after: int = 0, never_ready: bool = False,
-                 cgroup: str = "2") -> None:
+                 cgroup: str = "2", kubectl_says: str = "") -> None:
         """Start empty, or from the state file.
 
         Inputs:
@@ -84,12 +86,14 @@ class FakeRuntime:
             never_ready: True makes the nodes never become Ready.
             cgroup: the cgroup version the runtime reports. With "1" a k3s node stops as soon as it starts, as Kubernetes 1.35 and later do, unless its
                 kubelet was given permission (a .conf file in the kubelet's drop-in folder that sets failCgroupV1 to false).
+            kubectl_says: when it is not empty, every kubectl command in a node fails with these words, as when the node runs but kubectl cannot
+                use it (the real first run did this).
         Returns:
             Nothing.
         Calls:
             self.load - Read the state file, when there is one.
         """
-        self.cgroup = cgroup
+        self.cgroup, self.kubectl_says = cgroup, kubectl_says
         self.path, self.fail, self.ready_after, self.never_ready = path, set(fail), ready_after, never_ready
         self.state: Dict[str, Any] = {"networks": {}, "volumes": {}, "containers": {}, "images": sorted(images), "polls": {}, "next_ip": 2}
         self.calls: List[str] = []
@@ -406,7 +410,7 @@ class FakeRuntime:
                 if box["labels"].get("io.jdub.cluster") == mine and box["labels"].get("io.jdub.role") == role]
 
     def kube(self, name: str, argv: Sequence[str]) -> Result:
-        """Answer a `k3s kubectl` command the way a cluster of k3s containers would.
+        """Answer a kubectl command the way a cluster of k3s containers would.
 
         Inputs:
             name: the container the command runs in.
@@ -414,10 +418,12 @@ class FakeRuntime:
         Returns:
             The Result.
         Calls:
-            self.peers - List the containers of one role in the same cluster as a container.
             Result
+            self.peers - List the containers of one role in the same cluster as a container.
             self.save - Write the state file, when there is one.
         """
+        if self.kubectl_says:
+            return Result(1, "", self.kubectl_says)
         servers = self.peers(name, "server")
         alive = sum(1 for s in servers if s["state"] == "running")
         if alive < (len(servers) // 2 + 1):
@@ -486,7 +492,7 @@ class FakeRuntime:
             self.step - Note a call and break it when a test asked for that.
             Result
             base64.b64decode
-            self.kube - Answer a `k3s kubectl` command the way a cluster of k3s containers would.
+            self.kube - Answer a kubectl command the way a cluster of k3s containers would.
             self.lookup - Answer busybox's wget and nslookup the way the three kinds of container would.
         """
         self.step("exec", name)
@@ -502,8 +508,10 @@ class FakeRuntime:
             if words[1] == "/etc/rancher/k3s/k3s.yaml":
                 return Result(0, KUBECONFIG, "")
             return Result(1, "", f"cat: {words[1]}: No such file or directory")
+        if words[:1] == ["kubectl"]:
+            return self.kube(name, words[1:])
         if words[:2] == ["k3s", "kubectl"]:
-            return self.kube(name, words[2:])
+            return Result(1, "", REFUSES_K3S_KUBECTL)
         if words[:1] in (["wget"], ["nslookup"]):
             return self.lookup(box, words)
         return Result(127, "", f"{words[0] if words else ''}: not found")

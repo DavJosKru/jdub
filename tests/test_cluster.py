@@ -8,6 +8,7 @@ from jdub import JdubError, cluster, profile as profiles, seed, yamlish
 from jdub.lock import Lock
 from jdub.nodes.container import ContainerNodes
 from jdub.nodes.contract import Access, Machine
+from jdub.proc import Result
 
 AIRGAP = "/var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst"
 DROPIN = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"
@@ -222,6 +223,226 @@ class Talks:
         return "\n".join(self.text.splitlines()[-tail:])
 
 
+class Answers:
+    """An adapter whose commands end the way the test says, and that keeps what it was asked."""
+
+    def __init__(self, result):
+        """Keep the result to give.
+
+        Inputs:
+            result: what every command gives back.
+        Returns:
+            Nothing.
+        Calls:
+            None.
+        """
+        self.result, self.asked = result, []
+
+    def run(self, machine, argv, timeout=60, stdin=None):
+        """Give the result, and note the command.
+
+        Inputs:
+            machine: ignored.
+            argv: the command.
+            timeout: the seconds it was given.
+            stdin: ignored.
+        Returns:
+            The result.
+        Calls:
+            self.asked.append
+        """
+        self.asked.append((list(argv), timeout))
+        return self.result
+
+
+class ProbeTests(unittest.TestCase):
+    """Asking kubectl inside a node, and keeping what it said when it failed."""
+
+    NODE = Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))
+
+    def test_an_answer_comes_back_with_nothing_said(self):
+        """A command that worked gives its output and no error words.
+
+        The words go to kubectl with the time that was given.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Answers - An adapter whose commands end the way the test says, and that keeps what it was asked.
+            Result
+            self.assertEqual
+            cluster.probe
+            cluster.kubectl
+        """
+        said = Answers(Result(0, "jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", "WARN something\n"))
+        self.assertEqual(cluster.probe(said, self.NODE, ["get", "nodes"], 7), ("jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", ""))
+        self.assertEqual(said.asked, [(["kubectl", "get", "nodes"], 7)])
+        self.assertEqual(cluster.kubectl(said, self.NODE, ["get", "nodes"]), "jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n")
+
+    def test_a_failure_keeps_its_error_words_first_then_its_output_then_its_code(self):
+        """The error text is kept; without it the output; without that the exit code.
+
+        kubectl alone still gives only None.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Result
+            self.assertEqual
+            cluster.probe
+            Answers - An adapter whose commands end the way the test says, and that keeps what it was asked.
+            self.assertIsNone
+            cluster.kubectl
+        """
+        for result, words in ((Result(1, "partial", "boom\n"), "boom"), (Result(1, "partial\n", ""), "partial"), (Result(5, "", ""), "it ended with code 5")):
+            self.assertEqual(cluster.probe(Answers(result), self.NODE, ["get", "nodes"]), (None, words))
+            self.assertIsNone(cluster.kubectl(Answers(result), self.NODE, ["get", "nodes"]))
+
+    def test_a_command_that_did_not_finish_says_so(self):
+        """A command that was stopped for taking too long reports the words the runtime gave for it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Result
+            self.assertEqual
+            cluster.probe
+            Answers - An adapter whose commands end the way the test says, and that keeps what it was asked.
+        """
+        late = Result(124, "", "docker: did not finish in 20 seconds")
+        self.assertEqual(cluster.probe(Answers(late), self.NODE, ["get", "nodes"]), (None, "docker: did not finish in 20 seconds"))
+
+
+class Scripted:
+    """An adapter with one running server whose commands are answered by a function of the test."""
+
+    def __init__(self, answer):
+        """Keep the function.
+
+        Inputs:
+            answer: takes the command's words and gives the Result.
+        Returns:
+            Nothing.
+        Calls:
+            None.
+        """
+        self.answer = answer
+
+    def machines(self, cluster):
+        """List the one server.
+
+        Inputs:
+            cluster: ignored.
+        Returns:
+            A list of one running server.
+        Calls:
+            Machine
+            Access
+        """
+        return [Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))]
+
+    def run(self, machine, argv, timeout=60, stdin=None):
+        """Answer a command.
+
+        Inputs:
+            machine: ignored.
+            argv: the command.
+            timeout: ignored.
+            stdin: ignored.
+        Returns:
+            What the function gives for the words after kubectl.
+        Calls:
+            self.answer - Answer the three commands the view asks.
+        """
+        return self.answer(list(argv)[1:])
+
+
+class ViewWordsTests(unittest.TestCase):
+    """What view keeps of the words kubectl gave when the cluster did not answer."""
+
+    ROWS = "jdub-a-node-1   Ready   control-plane,etcd   1m   v1.36.6+k3s1\n"
+
+    def seen(self, ready):
+        """Ask for the view of a server that lists its nodes and answers /readyz as given.
+
+        Inputs:
+            ready: the Result of 'get --raw /readyz'.
+        Returns:
+            The view.
+        Calls:
+            Result
+            cluster.view
+            Scripted - An adapter with one running server whose commands are answered by a function of the test.
+        """
+        def answer(words):
+            """Answer the three commands the view asks.
+
+            Inputs:
+                words: what follows kubectl.
+            Returns:
+                The Result.
+            Calls:
+                Result
+            """
+            if words[:2] == ["get", "nodes"]:
+                return Result(0, self.ROWS, "")
+            if words[:2] == ["get", "--raw"]:
+                return ready
+            return Result(0, "1", "")
+        return cluster.view(Scripted(answer), "jdub-a-cluster")
+
+    def test_an_answer_that_is_ok_says_nothing(self):
+        """With 'ok' from /readyz the cluster is serving and there is nothing said.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.seen - Ask for the view of a server that lists its nodes and answers /readyz as given.
+            Result
+            self.assertEqual
+        """
+        seen = self.seen(Result(0, "ok", ""))
+        self.assertEqual((seen["serving"], seen["ready"], seen["said"]), (True, 1, ""))
+
+    def test_a_readyz_that_is_not_ok_is_shown_as_it_came(self):
+        """The text that /readyz gave in place of 'ok' is kept, cut short, with a word for what was wrong.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.seen - Ask for the view of a server that lists its nodes and answers /readyz as given.
+            Result
+            self.assertEqual
+        """
+        seen = self.seen(Result(0, "[-]etcd failed: reason withheld\n", ""))
+        self.assertEqual((seen["serving"], seen["said"]), (False, "/readyz answered '[-]etcd failed: reason withheld', not 'ok'"))
+
+    def test_a_readyz_that_failed_gives_its_error_words(self):
+        """When the command itself failed, the words it failed with are kept.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.seen - Ask for the view of a server that lists its nodes and answers /readyz as given.
+            Result
+            self.assertEqual
+        """
+        seen = self.seen(Result(1, "", "Error from server (InternalError): an error on the server"))
+        self.assertEqual((seen["serving"], seen["said"]), (False, "Error from server (InternalError): an error on the server"))
+
+
 class ReasonTests(unittest.TestCase):
     """Reading what a node that failed has written."""
 
@@ -324,6 +545,28 @@ class ReasonTests(unittest.TestCase):
         self.assertNotIn("Error: failed to validate", tail)
         self.assertEqual(text.count("Error: failed to validate kubelet configuration"), 1)         # the ERROR line, once: it is not repeated among the last lines
         self.assertEqual(text.count("failed to validate kubelet configuration"), 2)                # and the SHUTDOWN line repeats the words
+
+    def test_the_account_shows_what_kubectl_said_before_the_log(self):
+        """What kubectl said comes after the first sentence and before the log's reason.
+
+        Each of its lines is shown on its own, with the empty lines left out.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Machine
+            Access
+            cluster.account
+            Talks - An adapter that only has a log to read, as the node of a test has.
+            self.assertEqual
+            self.assertNotIn
+        """
+        node = Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))
+        text = cluster.account(Talks("\n".join(REAL)), node, "it was not ready.", "WARN[0000] first words\n\nError: second words\n")
+        self.assertEqual(text.splitlines()[:5], ["it was not ready.", "What kubectl said inside jdub-a-node-1:", "  WARN[0000] first words", "  Error: second words", "What it said:"])
+        self.assertNotIn("What kubectl said", cluster.account(Talks("\n".join(REAL)), node, "it was not ready."))
 
     def test_a_log_with_no_reason_and_no_known_cause_is_only_its_last_lines(self):
         """With nothing to pick and no known cause, there is only the sentence and the last lines.
@@ -543,6 +786,24 @@ class RunningTests(unittest.TestCase):
         seen = cluster.view(nodes, chosen.name)
         self.assertEqual((seen["serving"], seen["ready"], seen["nodes"], seen["via"]), (False, 0, {}, ""))
 
+    def test_view_keeps_what_kubectl_said_when_the_api_did_not_answer(self):
+        """A cluster that answers says nothing; one that does not says what the last server asked told it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.assertEqual
+            cluster.view
+            self.assertIn
+        """
+        _, nodes, chosen = self.make("A3")
+        self.assertEqual(cluster.view(nodes, chosen.name)["said"], "")
+        nodes.stop(chosen.name, ["jdub-a-node-1", "jdub-a-node-2"])
+        self.assertIn("The connection to the server 127.0.0.1:6443 was refused", cluster.view(nodes, chosen.name)["said"])
+
     def test_view_of_nothing(self):
         """A cluster that does not exist is simply not serving.
 
@@ -744,6 +1005,36 @@ class RunningTests(unittest.TestCase):
         self.wait(nodes, chosen, expect=2)
         self.assertEqual(self.clock.now, 1)
         self.assertEqual(self.lines, ["waiting for the cluster: 0 of 2 node(s) ready, cluster DNS not up yet", "waiting for the cluster: 2 of 2 node(s) ready"])
+
+    def test_a_node_that_runs_but_never_answers_kubectl_is_waited_for_and_what_kubectl_said_is_shown(self):
+        """The node runs, so the wait goes on for the whole time and the error says what kubectl said.
+
+        This is what the first real run on cgroup v1 did after the kubelet had its permission: the node was up and JDUB's check got nowhere.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.assertRaises
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertGreaterEqual
+            self.assertIn
+            self.assertLess
+            self.assertNotIn
+            self.assertEqual
+        """
+        _, nodes, chosen = self.make(kubectl_says="Error: unable to read the kubeconfig\ndid you start the server with --write-kubeconfig-mode?")
+        with self.assertRaises(JdubError) as caught:
+            self.wait(nodes, chosen)
+        text = str(caught.exception)
+        self.assertGreaterEqual(self.clock.now, 30)
+        self.assertIn("the cluster was not ready after 30 seconds (waiting for the cluster: the API does not answer yet).\n"
+                      "What kubectl said inside jdub-a-node-1:\n  Error: unable to read the kubeconfig\n  did you start the server with --write-kubeconfig-mode?\n", text)
+        self.assertLess(text.index("What kubectl said"), text.index("The last lines of jdub-a-node-1:"))
+        self.assertNotIn("stopped by itself", text)
+        self.assertEqual(self.lines, ["waiting for the cluster: the API does not answer yet"])
 
     def test_a_node_that_is_slow_is_waited_for_and_its_reason_is_shown(self):
         """A node that runs but is not ready is waited for; when time is up the reason lines come first.

@@ -12,7 +12,7 @@ import secrets as randomness
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from jdub import JdubError
 from jdub.lock import Lock
@@ -21,7 +21,7 @@ from jdub.profile import Profile
 from jdub.settings import Settings
 
 DATA = "/var/lib/rancher/k3s"
-KUBECTL = ["k3s", "kubectl"]
+KUBECTL = ["kubectl"]           # not "k3s kubectl": inside the rancher/k3s image that fails with: unknown command "kubectl" for "kubectl" (k3s discussion 8715); the kubectl link is what its maintainer uses
 DROPIN = f"{DATA}/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"       # k3s hands this folder to the kubelet (k3s 1.32 and later); its own file there is 00-k3s-defaults.conf
 CGROUP_V1_CONF = ("# Written by JDUB because the container runtime uses cgroup v1. Kubernetes 1.35 and later start the kubelet on it only when told to,\n"
                   "# and the project calls that a temporary way out. The lasting answer is a runtime on cgroup v2 (docs/TROUBLESHOOTING.md).\n"
@@ -139,6 +139,26 @@ def server_specs(profile: Profile, cfg: Settings, lock: Lock, token: str, airgap
     return found
 
 
+def probe(nodes: Nodes, machine: Machine, words: Sequence[str], timeout: float = 20) -> Tuple[Optional[str], str]:
+    """Run kubectl inside a node and keep what it said when it failed.
+
+    Inputs:
+        nodes: the adapter.
+        machine: the node.
+        words: what follows kubectl.
+        timeout: seconds to wait.
+    Returns:
+        What it printed and an empty text, or None and the words it failed with (its error text, else its output, else its exit code). A command that
+        did not finish in time says so in those words.
+    Calls:
+        None.
+    """
+    done = nodes.run(machine, KUBECTL + list(words), timeout)
+    if done.code == 0:
+        return done.out, ""
+    return None, done.err.strip() or done.out.strip() or f"it ended with code {done.code}"
+
+
 def kubectl(nodes: Nodes, machine: Machine, words: Sequence[str], timeout: float = 20) -> Optional[str]:
     """Run kubectl inside a node.
 
@@ -150,10 +170,9 @@ def kubectl(nodes: Nodes, machine: Machine, words: Sequence[str], timeout: float
     Returns:
         What it printed, or None when it failed.
     Calls:
-        None.
+        probe - Run kubectl inside a node and keep what it said when it failed.
     """
-    done = nodes.run(machine, KUBECTL + list(words), timeout)
-    return done.out if done.code == 0 else None
+    return probe(nodes, machine, words, timeout)[0]
 
 
 def view(nodes: Nodes, cluster: str) -> Dict[str, Any]:
@@ -163,24 +182,29 @@ def view(nodes: Nodes, cluster: str) -> Dict[str, Any]:
         nodes: the adapter.
         cluster: the cluster's name.
     Returns:
-        serving (the API answers), nodes (name to Ready or NotReady), ready (how many are Ready), coredns (cluster DNS is up) and via
-        (the server that answered).
+        serving (the API answers), nodes (name to Ready or NotReady), ready (how many are Ready), coredns (cluster DNS is up), via
+        (the server that answered) and said (what kubectl said when the API did not answer, from the last server asked; empty when it did).
     Calls:
+        probe - Run kubectl inside a node and keep what it said when it failed.
         kubectl - Run kubectl inside a node.
     """
-    state: Dict[str, Any] = {"serving": False, "nodes": {}, "ready": 0, "coredns": False, "via": ""}
+    state: Dict[str, Any] = {"serving": False, "nodes": {}, "ready": 0, "coredns": False, "via": "", "said": ""}
     for machine in nodes.machines(cluster):
         if machine.role != "server" or machine.state != "running":
             continue
-        answer = kubectl(nodes, machine, ["get", "nodes", "--no-headers"])
+        answer, said = probe(nodes, machine, ["get", "nodes", "--no-headers"])
         if answer is None:
+            state["said"] = said
             continue
         for line in answer.splitlines():
             parts = line.split()
             if len(parts) >= 2:
                 state["nodes"][parts[0]] = "Ready" if parts[1].split(",")[0] == "Ready" else "NotReady"
         state["ready"] = sum(1 for value in state["nodes"].values() if value == "Ready")
-        state["serving"] = (kubectl(nodes, machine, ["get", "--raw", "/readyz"]) or "").strip() == "ok"
+        ready, said = probe(nodes, machine, ["get", "--raw", "/readyz"])
+        state["serving"] = (ready or "").strip() == "ok"
+        if not state["serving"]:
+            state["said"] = said or f"/readyz answered {(ready or '').strip()[:200]!r}, not 'ok'"
         state["coredns"] = (kubectl(nodes, machine, ["-n", "kube-system", "get", "deploy", "coredns", "-o", "jsonpath={.status.readyReplicas}"]) or "").strip() not in ("", "0")
         state["via"] = machine.name
         break
@@ -219,13 +243,16 @@ def advice(text: str) -> str:
     return ""
 
 
-def account(nodes: Nodes, machine: Machine, what: str) -> str:
-    """Write what a node's log shows, for an error message: the reason, the last lines, the next step.
+def account(nodes: Nodes, machine: Machine, what: str, said: str = "") -> str:
+    """Write what kubectl and a node said for an error message: the reason, the last lines, the next step.
+
+    The reason comes before the last lines because a node writes a lot after it fails.
 
     Inputs:
         nodes: the adapter.
         machine: the node.
         what: the first sentence: what happened.
+        said: what kubectl said inside the node when the API did not answer (empty: nothing to add).
     Returns:
         The text. The reason comes first because a node writes a lot after it fails, and the last lines alone then hide it.
     Calls:
@@ -235,6 +262,8 @@ def account(nodes: Nodes, machine: Machine, what: str) -> str:
     log = nodes.logs(machine, 300)
     why = reasons(log)
     parts = [what]
+    if said:
+        parts.append(f"What kubectl said inside {machine.name}:\n" + "\n".join(f"  {line.strip()[:300]}" for line in said.splitlines() if line.strip())[:1200])
     if why:
         parts.append("What it said:\n" + "\n".join(f"  {line}" for line in why))
     parts.append(f"The last lines of {machine.name}:\n" + "\n".join(log.splitlines()[-8:]))
@@ -263,7 +292,7 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
     Calls:
         view - Ask the cluster how it is, through the first server that is running.
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
-        account - Write what a node's log shows, for an error message: the reason, the last lines, the next step.
+        account - Write what kubectl and a node said for an error message: the reason, the last lines, the next step.
     """
     deadline = clock() + cfg.as_int("JDUB_UP_WAIT", 10)
     last = ""
@@ -283,7 +312,7 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
                             + "\nIt is left as it is: 'jdub status' shows how it is")
         if clock() > deadline:
             text = f"the cluster was not ready after {cfg.get('JDUB_UP_WAIT')} seconds ({line})."
-            raise JdubError((account(nodes, servers[0], text) if servers else text)
+            raise JdubError((account(nodes, servers[0], text, state["said"]) if servers else text)
                             + "\nIt is still there: 'jdub status' shows how it is, and JDUB_UP_WAIT gives it more time")
         sleep(cfg.as_int("JDUB_POLL_SECONDS", 1, 60))
 

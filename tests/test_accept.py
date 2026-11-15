@@ -522,7 +522,7 @@ class StepTests(Base):
             self.assertEqual
         """
         acc = self.started()
-        self.rt.tweak = lambda name, argv: Result(1, "", "boom") if argv[:3] == ["k3s", "kubectl", "create"] else None
+        self.rt.tweak = lambda name, argv: Result(1, "", "boom") if argv[:2] == ["kubectl", "create"] else None
         self.assertEqual(acc.keeps_data(), ("FAIL", "kubectl could not write a config map: boom"))
 
     def test_idle_memory_against_the_budget(self):
