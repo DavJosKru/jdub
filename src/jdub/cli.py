@@ -21,7 +21,7 @@ from jdub.runtime_fake import FakeRuntime, fake_download
 from jdub.settings import Settings
 
 LATER = {"open": "the pipeline arrives with milestone M2 (Flux and Gitea); until then 'jdub kubectl' works on the cluster",
-         "test": "testing an app on the cluster arrives with milestone M5 (the app bundle); until then 'jdub kubectl' works on the cluster"}
+         "test": "testing an app on the cluster arrives with milestone M9 (SAM integration); until then 'jdub kubectl' works on the cluster"}
 
 
 @dataclass
@@ -256,6 +256,7 @@ def cmd_seed(args: argparse.Namespace, words: List[str], cfg: Settings, hooks: H
         for key, ref in lock.refs().items():
             say(f"{key:<10}{ref}  {'loaded' if have['images'][key] else 'not on this machine'}")
         say(f"{'k3s system images':<28}{'present' if have['airgap'] else 'missing'} ({seed.airgap_path(cfg)})")
+        say(seed.SAYING)
         return 0 if have["ready"] else 1
     return 0
 

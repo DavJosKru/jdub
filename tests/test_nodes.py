@@ -194,6 +194,61 @@ class ContainerAdapterTests(unittest.TestCase):
             self.nodes.create("two", [Spec("same", "server", self.image)])
         self.assertIn("does not belong to the cluster two", str(caught.exception))
 
+    def test_a_container_left_without_its_files_gets_them_on_the_next_create(self):
+        """A container left without its files gets them, and is started, on the next create.
+
+        A run that stopped between making a container and filling it leaves one that is made and empty.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Spec
+            File
+            self.rt.fail.add
+            self.assertRaises
+            self.nodes.create
+            self.assertEqual
+            self.rt.fail.clear
+            self.assertTrue
+            self.rt.inspect
+        """
+        spec = Spec("k-a", "server", self.image, files=(File("/etc/a", b"a"), File("/etc/b", b"b")))
+        self.rt.fail.add("copy:k-a")
+        with self.assertRaises(JdubError):
+            self.nodes.create("k", [spec])
+        self.assertEqual(self.rt.state["containers"]["k-a"]["files"], {})
+        self.rt.fail.clear()
+        self.nodes.create("k", [spec])
+        self.assertEqual(sorted(self.rt.state["containers"]["k-a"]["files"]), ["/etc/a", "/etc/b"])
+        self.assertTrue(self.rt.inspect("k-a")["State"]["Running"])
+
+    def test_a_container_that_has_been_started_is_never_filled_again(self):
+        """A container that has been started is never filled again.
+
+        Once a container has run, its files may have been changed by what ran, so a later create leaves them alone.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Spec
+            File
+            self.nodes.create
+            self.assertEqual
+            self.rt.calls.count
+            self.nodes.stop
+        """
+        spec = Spec("k-a", "server", self.image, files=(File("/etc/a", b"a"),))
+        self.nodes.create("k", [spec])
+        self.nodes.create("k", [spec], start=False)
+        self.assertEqual(self.rt.calls.count("copy k-a"), 1)
+        self.nodes.stop("k")
+        self.nodes.create("k", [spec], start=False)
+        self.assertEqual(self.rt.calls.count("copy k-a"), 1)
+
     def test_isolated_network_publishes_no_ports(self):
         """On a network with no way out the ports are dropped, since nothing can be published from one.
 

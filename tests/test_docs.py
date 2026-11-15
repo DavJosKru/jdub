@@ -205,7 +205,7 @@ class CommandTests(unittest.TestCase):
         later = text[text.index("## Commands that belong to later milestones"):]
         self.assertIn("open pipeline --print", later)
         self.assertIn("test run --project PATH --json", later)
-        for word in ("M2", "M5"):
+        for word in ("M2", "M9"):
             self.assertIn(word, later)
         self.assertEqual(sorted(cli.LATER), ["open", "test"])
 

@@ -335,7 +335,7 @@ class ContractTests(unittest.TestCase):
             self.assertIn
             self.assertFalse
         """
-        for name, word, milestone in (("pipeline", "open", "M2"), ("test", "test", "M5")):
+        for name, word, milestone in (("pipeline", "open", "M2"), ("test", "test", "M9")):
             done = self.raw[name]
             lines = done.stderr.splitlines()
             self.assertEqual((done.returncode, done.stdout, len(lines)), (1, "", 1), name)
@@ -347,7 +347,7 @@ class ContractTests(unittest.TestCase):
         found = self.call["test"][0]
         self.assertFalse(found["ok"])
         self.assertTrue(found["text"].startswith("the app did not come up on JDUB: jdub: test failed: "), found["text"])
-        self.assertIn("milestone M5", found["text"])
+        self.assertIn("milestone M9", found["text"])
 
     def test_an_unknown_command_exits_with_2(self):
         """A command that does not exist ends with 2 and the usage is on the error output.

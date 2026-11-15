@@ -17,6 +17,7 @@ FILES = [
     "tests/test_schema.py",
     "tests/test_settings.py",
     "tests/test_runtime.py",
+    "tests/test_runtime_process.py",
     "tests/test_runtime_fake.py",
     "tests/test_nodes.py",
     "tests/test_cluster.py",

@@ -136,8 +136,9 @@ class UpTests(Base):
         self.make()
         lifecycle.up(self.ctx)
         self.assertEqual(self.names(), OPS + ["jdub-a-node-1"])
-        self.assertEqual(self.lines[:4], ["profile: A1: one node (logical), k3s in containers",
+        self.assertEqual(self.lines[:5], ["profile: A1: one node (logical), k3s in containers",
                                           "container runtime: fake 0.0, cgroup v2, 8.0 GB for containers, 4 processors",
+                                          "note: the images are pinned by digest only, not scanned or hardened yet (milestone M8)",
                                           "starting the ops host: registry, object-store, dns", "starting jdub-a-node-1"])
         self.assertEqual(self.lines[-3:], ["waiting for the cluster: 1 of 1 node(s) ready", f"kubeconfig: {self.ctx.kubeconfig_path()}", "cluster ready"])
         self.assertIn("server: https://127.0.0.1:6443", self.ctx.kubeconfig_path().read_text(encoding="utf-8"))
@@ -190,6 +191,38 @@ class UpTests(Base):
         self.again("A1")
         lifecycle.up(self.ctx)
         self.assertEqual((self.names(), cluster.secrets(self.lab.cfg, "jdub-a")), (made, keys))
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_a_run_that_stopped_before_the_files_went_in_is_repaired(self):
+        """A run that stopped before a file went into a container is repaired by the next run.
+
+        The container's configuration file goes in then, and nothing has to be destroyed first.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+            self.rt.fail.clear
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.names - List the containers of the runtime in the order they were made.
+        """
+        self.make(fail=["copy:jdub-a-garage"])
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        self.assertIn("injected failure for jdub-a-garage", str(caught.exception))
+        self.assertEqual(self.rt.state["containers"]["jdub-a-garage"]["files"], {})
+        self.rt.fail.clear()
+        self.again()
+        lifecycle.up(self.ctx)
+        files = {name: sorted(box["files"]) for name, box in self.rt.state["containers"].items()}
+        self.assertEqual((files["jdub-a-garage"], files["jdub-a-dns"]), (["/garage.toml"], ["/Corefile"]))
+        self.assertEqual(self.names(), OPS + ["jdub-a-node-1"])
         self.assertEqual(self.lines[-1], "cluster ready")
 
     def test_up_starts_what_down_stopped(self):

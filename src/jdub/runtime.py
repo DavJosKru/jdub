@@ -75,7 +75,7 @@ class CliRuntime:
     """Docker or Podman, driven through their command line."""
 
     def __init__(self, binary: str = "docker", run: Optional[Callable[..., Result]] = None,
-                 popen: Optional[Callable[..., Any]] = None, clock: Callable[[], float] = time.time) -> None:
+                 popen: Optional[Callable[..., Any]] = None, clock: Callable[[], float] = time.time, copy_timeout: float = 600) -> None:
         """Choose the program and how it is run.
 
         Inputs:
@@ -83,6 +83,7 @@ class CliRuntime:
             run: runs a program and gives a Result (default: jdub.proc.run; tests replace it).
             popen: starts a program with pipes (default: subprocess.Popen; tests replace it).
             clock: the time since 1970, for the date inside copied files.
+            copy_timeout: seconds one file may take to go into a container.
         Returns:
             Nothing.
         Calls:
@@ -93,6 +94,7 @@ class CliRuntime:
         self.run = run or proc.run
         self.popen = popen or subprocess.Popen
         self.clock = clock
+        self.copy_timeout = copy_timeout
 
     def call(self, *args: str, timeout: Optional[float] = 120, stdin: Optional[str] = None) -> Result:
         """Run the runtime program with some words.
@@ -370,32 +372,36 @@ class CliRuntime:
             posixpath.normpath
             self.clock
             os.path.getsize
-            self.popen
-            tarfile.open - opens a tar archive
             open
             io.BytesIO
             JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            self.popen
             os.path.basename
+            tarfile.open - opens a tar archive
         """
         member = tarfile.TarInfo(posixpath.normpath(dest).lstrip("/"))
         member.mode, member.mtime = mode, int(self.clock())
-        member.size = os.path.getsize(source) if source else len(data)
-        job = self.popen([self.binary, "cp", "-", f"{name}:/"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            with tarfile.open(fileobj=job.stdin, mode="w|") as archive:
-                if source:
-                    with open(source, "rb") as handle:
-                        archive.addfile(member, handle)
-                else:
-                    archive.addfile(member, io.BytesIO(data))
-        except (BrokenPipeError, OSError):
-            pass
-        finally:
+            member.size = os.path.getsize(source) if source else len(data)
+            handle = open(source, "rb") if source else io.BytesIO(data)
+        except OSError as bad:
+            raise JdubError(f"{source} cannot be read, so it cannot be copied into {name}: {bad}") from None
+        with handle:
             try:
-                job.stdin.close()
-            except OSError:
-                pass
-        _, err = job.communicate(timeout=600)
+                job = self.popen([self.binary, "cp", "-", f"{name}:/"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as bad:
+                raise JdubError(f"{self.name} could not be started to copy {os.path.basename(dest)} into {name}: {bad}") from None
+            try:
+                with tarfile.open(fileobj=job.stdin, mode="w|") as archive:
+                    archive.addfile(member, handle)
+            except (BrokenPipeError, OSError):
+                pass        # the runtime stopped reading: its own message, read below, says why
+            try:
+                _, err = job.communicate(timeout=self.copy_timeout)     # this flushes and closes the pipe itself: closing it first is an error
+            except subprocess.TimeoutExpired:
+                job.kill()
+                job.communicate()
+                raise JdubError(f"copying {os.path.basename(dest)} into {name} did not finish in {self.copy_timeout:g} seconds and was stopped") from None
         if job.returncode != 0:
             raise JdubError(f"copying {os.path.basename(dest)} into {name} failed: {(err or b'').decode('utf-8', 'replace').strip() or job.returncode}")
 

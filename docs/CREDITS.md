@@ -8,6 +8,8 @@ Not chosen yet. The files in this folder carry no licence until it is.
 
 ## What a cluster is made from
 
+These are the projects' own images, taken as shipped and pinned by digest. JDUB has not scanned or hardened them yet (milestone M8).
+
 | Project | What JDUB uses it for | Licence |
 | --- | --- | --- |
 | k3s (with the etcd and containerd it carries) | The Kubernetes node software, one container per node | Apache-2.0 |

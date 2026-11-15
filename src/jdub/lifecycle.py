@@ -181,6 +181,7 @@ def up(ctx: Context) -> None:
     emit(f"profile: {profiles.describe(p)}")
     check_runtime(ctx)
     seed.require(ctx.cfg, ctx.rt, ctx.lock, needed_images(p))
+    emit(seed.BRIEF)
     found = [m for m in ctx.nodes.machines(p.name) if m.role == "server"]
     wrong = profiles.other_shape(len(found), p) if found else None
     before = recorded(ctx.cfg, p.name)

@@ -4,7 +4,7 @@ JDUB is short for "Just Works Kubernetes Deployments". It makes a Kubernetes clu
 
 ## Where it stands
 
-JDUB is built in ten milestones, M0 to M9 (see the [Roadmap](docs/ROADMAP.md)). Milestone M1 is built: one command makes a cluster of one node or of three on a laptop, with an image registry, an object store and a DNS server beside it, and another says how it is. It has been tested against a stand-in for Docker, and it **has not yet been run on a real Docker**. The command `./jdub accept` is the run that proves it on your computer, and the memory figures stay "not measured yet" until it has run. Everything after M1 is not started.
+JDUB is built in ten milestones, M0 to M9 (see the [Roadmap](docs/ROADMAP.md)). Milestone M1 is built: one command makes a cluster of one node or of three on a laptop, with an image registry, an object store and a DNS server beside it, and another says how it is. It has been tested against a stand-in for Docker, and it **has not yet been run on a real Docker**. The command `./jdub accept` is the run that proves it on your computer, and the memory figures stay "not measured yet" until it has run. The images in the seed are the upstream projects' own, pinned by digest and **not yet scanned or hardened**: that is the release gate of milestone M8, and the tool says so each time. Everything after M1 is not started.
 
 ## Three commands
 

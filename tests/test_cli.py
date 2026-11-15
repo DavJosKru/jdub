@@ -242,7 +242,7 @@ class FailureFormatTests(Base):
         self.assertEqual(self.cli("open", "pipeline", "--print"), (1, "", PIPELINE))
         code, out, err = self.cli("test", "run", "--project", "x", "--json")
         self.assertEqual((code, out), (1, ""))
-        self.assertTrue(err.startswith("jdub: test failed: testing an app on the cluster arrives with milestone M5"))
+        self.assertTrue(err.startswith("jdub: test failed: testing an app on the cluster arrives with milestone M9"))
 
     def test_a_bug_is_one_line_too(self):
         """An unexpected exception is named in one line, with how to see more; JDUB_DEBUG shows the traceback.
@@ -494,9 +494,11 @@ class SeedTests(Base):
         self.assertEqual(code, 1)
         self.assertIn("not on this machine", out)
         self.assertIn("k3s system images", out)
+        self.assertIn("not scanned, not hardened", out)
         code, out, _ = self.cli("seed", "build", rt=empty)
         self.assertEqual(code, 0)
         self.assertIn("the seed is in ", out.splitlines()[-1])
+        self.assertIn("pinned by digest and nothing more: not scanned, not hardened", out)
         self.assertEqual(self.cli("seed", "status", rt=empty)[0], 0)
 
     def test_load_needs_the_folder(self):

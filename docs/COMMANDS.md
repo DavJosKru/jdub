@@ -39,4 +39,4 @@ The state is one of: `absent` (nothing made), `stopped`, `running` (the API answ
 
 ## Commands that belong to later milestones
 
-`open pipeline --print` (the address of the deployment pipeline, milestone M2) and `test run --project PATH --json` (testing an app on the cluster, milestone M5) exist so that SAM's buttons get an honest line instead of "unknown command". Today they exit with 1 and say which milestone brings them.
+`open pipeline --print` (the address of the deployment pipeline, milestone M2) and `test run --project PATH --json` (testing an app on the cluster, milestone M9, which needs the app bundle of M5 and the development environment of M6) exist so that SAM's buttons get an honest line instead of "unknown command". Today they exit with 1 and say which milestone brings them.

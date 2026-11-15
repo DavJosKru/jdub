@@ -88,6 +88,29 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(any(l.startswith("recorded the digest of k3s: sha256:") for l in lines))
         self.assertTrue(lines[-1].startswith(f"the seed is in {out}"))
 
+    def test_the_manifest_and_the_lines_say_what_was_not_done_to_the_images(self):
+        """The seed records that its images were pinned and nothing more, and says so on screen.
+
+        Nobody should take it for a seed that went through the release gate.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            build - Build a seed in a lab and keep the lines shown.
+            json.loads - parses JSON text
+            self.assertEqual
+            self.assertIn
+            self.assertTrue
+        """
+        out, lines, _ = build(self.lab, self.rt)
+        manifest = json.loads((out / "SEED.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["assurance"], {"pinned_by_digest": True, "signatures_checked": False, "scanned": False, "hardened": False,
+                                                 "evidence": False, "release_gate": "milestone M8"})
+        self.assertIn(seed.SAYING, lines)
+        self.assertTrue(lines[-1].startswith("the seed is in "))
+
     def test_a_second_build_pulls_by_digest(self):
         """Once pinned, the pull names the digest and no new digest is recorded.
 

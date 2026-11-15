@@ -23,6 +23,11 @@ from jdub.settings import Settings
 Download = Callable[[str, Path, Callable[[str], None]], str]
 IMAGES = "images.tar"
 MANIFEST = "SEED.json"
+# What the seed's images have had done to them, in words that a person and a program can both read. Only the first is true until milestone M8 (the release gate).
+ASSURANCE = {"pinned_by_digest": True, "signatures_checked": False, "scanned": False, "hardened": False, "evidence": False, "release_gate": "milestone M8"}
+SAYING = ("the images are the projects' own, pinned by digest and nothing more: not scanned, not hardened, no signature checked and no evidence written "
+          "(the release gate that does these is milestone M8)")
+BRIEF = "note: the images are pinned by digest only, not scanned or hardened yet (milestone M8)"
 
 
 def seed_dir(cfg: Settings) -> Path:
@@ -233,9 +238,12 @@ def build(cfg: Settings, rt: Any, lock: Lock, emit: Callable[[str], None], fetch
         raise JdubError(f"{name} was downloaded but its hash is {got} and the release says {expected}: it was removed")
     entry["sha256"][architecture] = expected
     files = {n: {"sha256": sha256_file(out / n), "bytes": (out / n).stat().st_size} for n in (IMAGES, name)}
-    manifest = {"schemaVersion": 1, "created": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "jdub": VERSION, "arch": architecture, "images": found, "files": files}
+    assurance = {**ASSURANCE, "pinned_by_digest": all(item["digest"] for item in found.values())}
+    manifest = {"schemaVersion": 1, "created": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "jdub": VERSION, "arch": architecture, "images": found, "files": files,
+                "assurance": assurance}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     lock.save()
+    emit(SAYING)
     emit(f"the seed is in {out}: {sum(f['bytes'] for f in files.values()) // (1024 * 1024)} MiB")
     return out
 

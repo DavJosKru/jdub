@@ -16,9 +16,22 @@ The words of this page: a **seed** is the folder of everything a cluster is made
 | --- | --- |
 | `images.tar` | The container images of the cluster, saved as one archive: k3s, the registry, the object store and the DNS server |
 | `k3s-airgap-images-amd64.tar.zst` (or `arm64`) | The system images k3s needs on its first start, taken from the k3s release and checked against the hash the release publishes |
-| `SEED.json` | A list of the images with their digests, and the SHA-256 and size of each file above |
+| `SEED.json` | A list of the images with their digests, the SHA-256 and size of each file above, and what was and was not done to the images (`assurance`) |
 
 By default the seed lives in the folder `seed` inside the state folder (`.jdub` in your home folder). `JDUB_SEED_DIR` puts it somewhere else, for example on a drive.
+
+## What the seed promises, and what it does not
+
+The seed promises that it is the same bytes every time and that nothing changed on the way: each image is pinned by digest, the k3s system images match the hash their release publishes, and `seed load` checks every file against `SEED.json`.
+
+It does **not** promise that the images are safe. They are the upstream projects' own images, taken as shipped:
+
+- **not scanned** for vulnerabilities, secrets or malware,
+- **not hardened**,
+- **no signature checked**, and
+- **no evidence** written.
+
+The first digest JDUB sees for a tag is the one it trusts from then on. Making every image pass those steps is the release gate, milestone M8, and nothing in JDUB does it yet. Until then do not describe a JDUB cluster as hardened or as running scanned images. `seed build`, `seed status` and `up` each say so, and `SEED.json` records it under `assurance`.
 
 ## Steps
 

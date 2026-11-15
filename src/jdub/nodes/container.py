@@ -110,11 +110,11 @@ class ContainerNodes(Nodes):
             self.cfg.get - Give one setting as text.
             self.rt.inspect
             JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            self.fill - Put the files of a machine into its container, which has not started yet.
             self.rt.volume_exists - Say whether a volume exists.
             self.rt.volume_create
             self.rt.create
             self.container_spec - Turn a request for a machine into the words of the runtime.
-            self.rt.copy_in
             self.rt.start
             self.machines - List the containers of a cluster, running or not.
         """
@@ -126,13 +126,14 @@ class ContainerNodes(Nodes):
             if known is not None:
                 if known.get("Config", {}).get("Labels", {}).get(CLUSTER) != cluster:
                     raise JdubError(f"a container named {spec.name} already exists and does not belong to the cluster {cluster}: remove it or use another name")
+                if known.get("State", {}).get("Status") == "created":
+                    self.fill(spec)      # an earlier run stopped after making it and before it had its files: put them in again, which is harmless when they are there
                 continue
             for disk in spec.disks:
                 if not self.rt.volume_exists(f"{spec.name}-{disk.name}"):
                     self.rt.volume_create(f"{spec.name}-{disk.name}", self.labels(cluster, spec.role))
             self.rt.create(self.container_spec(cluster, spec))
-            for item in spec.files:
-                self.rt.copy_in(spec.name, item.path, item.data, item.source, item.mode)
+            self.fill(spec)
         if start:
             for spec in specs:
                 record = self.rt.inspect(spec.name)
@@ -140,6 +141,19 @@ class ContainerNodes(Nodes):
                     self.rt.start(spec.name)
         by_name = {m.name: m for m in self.machines(cluster)}
         return [by_name[spec.name] for spec in specs]
+
+    def fill(self, spec: Spec) -> None:
+        """Put the files of a machine into its container, which has not started yet.
+
+        Inputs:
+            spec: the machine.
+        Returns:
+            Nothing.
+        Calls:
+            self.rt.copy_in
+        """
+        for item in spec.files:
+            self.rt.copy_in(spec.name, item.path, item.data, item.source, item.mode)
 
     def describe(self, record: Mapping[str, Any], cluster: str) -> Machine:
         """Turn the runtime's record of a container into a Machine.

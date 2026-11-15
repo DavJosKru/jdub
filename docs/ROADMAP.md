@@ -33,4 +33,4 @@ M1 to M3 come first, in order. M4 and M5 can overlap, M6 needs M3 to M5, M7 need
 
 ## What M1 left out on purpose
 
-Comparing RKE2 with k3s inside a container (k3s is used), the monitoring and runtime-security comparisons, a time source container (containers share the computer's clock), trying Podman, and pointing the nodes at the registry (that is M2). The maintainers' record lists each of these with its reason.
+Scanning and hardening the seeded images (the images are pinned by digest and nothing more until the release gate of M8), comparing RKE2 with k3s inside a container (k3s is used), the monitoring and runtime-security comparisons, a time source container (containers share the computer's clock), trying Podman, and pointing the nodes at the registry (that is M2). The maintainers' record lists each of these with its reason.

@@ -26,7 +26,7 @@ JDUB installed as in [Installation](INSTALLATION.md), with a seed ready ([Air-ga
 | `jdub down`, `jdub destroy` | Work. `destroy` makes no last backup and scales no apps down yet, because there are no apps and no backups until milestones M4 and M5 |
 | `jdub docs --path` | Prints the folder of these guides on its first line |
 | `jdub open pipeline --print` | Fails with `jdub: open failed: the pipeline arrives with milestone M2 ...` |
-| `jdub test run --project PATH --json` | Fails with `jdub: test failed: testing an app on the cluster arrives with milestone M5 ...` |
+| `jdub test run --project PATH --json` | Fails with `jdub: test failed: testing an app on the cluster arrives with milestone M9 ...` |
 
 When a command fails, SAM shows JDUB's own one-line message. The contract between the two (the words SAM uses, the exit codes, the first line of each answer) is tested in both products.
 

@@ -83,15 +83,20 @@ class Job:
         self.stdin, self.returncode, self.err = Sink(), code, err
 
     def communicate(self, timeout=None):
-        """Finish.
+        """Finish as a real program does: flush the input pipe, then close it.
+
+        Both fail when the caller closed the pipe first, as the first real `jdub up` showed.
 
         Inputs:
             timeout: ignored.
         Returns:
             (output, error output).
         Calls:
-            None.
+            self.stdin.flush
+            self.stdin.close
         """
+        self.stdin.flush()
+        self.stdin.close()
         return b"", self.err
 
 

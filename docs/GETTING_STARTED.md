@@ -27,7 +27,7 @@ Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this pa
    ./jdub seed build
    ```
 
-   You will see the images being pulled, then `the seed is in ...` with the folder and its size. The first run also pins each image to the exact digest it received, so later runs notice if a tag was moved. The download has not been measured yet; expect several hundred megabytes.
+   You will see the images being pulled, then a line saying that the images are pinned by digest and nothing more, then `the seed is in ...` with the folder and its size. The first run also pins each image to the exact digest it received, so later runs notice if a tag was moved. The images are the projects' own, **not scanned or hardened yet** (that is milestone M8; [Air-gapped operation](AIRGAP.md) says what the seed does and does not promise). The download has not been measured yet; expect several hundred megabytes.
 
 2. Make the cluster.
 
@@ -40,6 +40,7 @@ Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this pa
    ```
    profile: A1: one node (logical), k3s in containers
    container runtime: docker VERSION, cgroup v2, N GB for containers, N processors
+   note: the images are pinned by digest only, not scanned or hardened yet (milestone M8)
    starting the ops host: registry, object-store, dns
    starting jdub-a-node-1
    waiting for the cluster: 0 of 1 node(s) ready, cluster DNS not up yet
