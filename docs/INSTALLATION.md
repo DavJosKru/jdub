@@ -12,7 +12,7 @@ JDUB is a folder. There is nothing to install except what it runs on: a containe
 | --- | --- | --- |
 | Docker Desktop, Docker Engine or Podman | JDUB's nodes are containers | Docker is the one JDUB was written against. Podman is supported by the code and has not been tried: its privileged containers and its cgroup settings may need changes. |
 | 4 GB of memory for containers, 6 GB better | The platform is meant to fit in 6 GB when idle (see [Memory](MEMORY.md)); what a node really uses has not been measured on a real machine yet | A warning is printed when the runtime offers less than `JDUB_MIN_MEMORY_MB`. |
-| cgroup v2 | k3s in a container is tested on it | Docker Desktop and recent Linux use it. On cgroup v1 JDUB warns and carries on. |
+| cgroup v2 | Kubernetes 1.35 and later refuse to run on the older cgroup v1 unless they are told to | `docker info` prints `Cgroup Version: 2` when you have it, and `./jdub up` prints it too. Recent Linux and recent WSL (2.5.1 and later) are on it. On cgroup v1 JDUB tells each node to accept it and prints a warning, a way out that the Kubernetes project does not recommend and means to remove; `JDUB_CGROUP_V1=refuse` stops instead. [Troubleshooting](TROUBLESHOOTING.md) says how to move to cgroup v2. |
 | Python 3.10 or newer | JDUB is Python | Standard library only. |
 | A few gigabytes of free disk | The seed (the images and the k3s system images) and the cluster's data | Not measured yet. |
 

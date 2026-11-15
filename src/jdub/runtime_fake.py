@@ -24,6 +24,19 @@ KUBECONFIG = ("apiVersion: v1\nkind: Config\nclusters:\n- name: default\n  clust
 
 
 FAKE_AIRGAP = b"fake k3s system images"
+KUBELET_DIR = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/"       # where k3s reads the kubelet's settings from (k3s 1.32 and later)
+REFUSAL = ("Error: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1. "
+           "cgroup v1 support is unsupported and will be removed in a future release, path: &TypeMeta{Kind:,APIVersion:,}")
+# What k3s 1.36 wrote on a cgroup v1 host (shortened, from a real log): warnings and a retry first, then the kubelet's refusal and the shutdown it
+# causes, then a long tail of lines about something else, so that a test sees the reason is not among the last lines.
+K3S_REFUSES = (
+    'time="2026-11-15T05:23:48Z" level=info msg="Starting k3s v1.36.6+k3s1 (fa45d6a5)"',
+    'time="2026-11-15T05:23:50Z" level=error msg="Sending HTTP/1.1 503 response to 127.0.0.1:60180: runtime core not ready"',
+    'time="2026-11-15T05:23:51Z" level=warning msg="Disabling CPU quotas due to missing cpu controller or cpu.cfs_period_us"',
+    'time="2026-11-15T05:23:51Z" level=info msg="Running kubelet --cloud-provider=external --config-dir=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d"',
+    REFUSAL,
+    'time="2026-11-15T05:23:54Z" level=error msg="Shutdown request received: \\"kubelet exited: ' + REFUSAL[len("Error: "):] + '\\""',
+) + tuple(f'time="2026-11-15T05:23:54Z" level=info msg="Imported docker.io/rancher/mirrored-image-{number}"' for number in range(24))
 
 
 def fake_download(url: str, dest: Any, emit: Any) -> str:
@@ -59,7 +72,8 @@ class FakeRuntime:
 
     name = "fake"
 
-    def __init__(self, path: str = "", images: Iterable[str] = (), fail: Iterable[str] = (), ready_after: int = 0, never_ready: bool = False) -> None:
+    def __init__(self, path: str = "", images: Iterable[str] = (), fail: Iterable[str] = (), ready_after: int = 0, never_ready: bool = False,
+                 cgroup: str = "2") -> None:
         """Start empty, or from the state file.
 
         Inputs:
@@ -68,11 +82,14 @@ class FakeRuntime:
             fail: things to break, each "operation" or "operation:name" (create:registry, start, exec, pull, load).
             ready_after: how many times the nodes are asked about before they say Ready.
             never_ready: True makes the nodes never become Ready.
+            cgroup: the cgroup version the runtime reports. With "1" a k3s node stops as soon as it starts, as Kubernetes 1.35 and later do, unless its
+                kubelet was given permission (a .conf file in the kubelet's drop-in folder that sets failCgroupV1 to false).
         Returns:
             Nothing.
         Calls:
             self.load - Read the state file, when there is one.
         """
+        self.cgroup = cgroup
         self.path, self.fail, self.ready_after, self.never_ready = path, set(fail), ready_after, never_ready
         self.state: Dict[str, Any] = {"networks": {}, "volumes": {}, "containers": {}, "images": sorted(images), "polls": {}, "next_ip": 2}
         self.calls: List[str] = []
@@ -135,7 +152,7 @@ class FakeRuntime:
             raise JdubError(f"{self.name} {what} failed: injected failure for {name or what}")
 
     def info(self) -> Dict[str, Any]:
-        """Describe the fake machine: cgroup v2, 8 GB, 4 processors.
+        """Describe the fake machine: 8 GB, 4 processors and the cgroup version it was given (v2).
 
         Inputs:
             None.
@@ -145,7 +162,7 @@ class FakeRuntime:
             self.step - Note a call and break it when a test asked for that.
         """
         self.step("info")
-        return {"engine": "fake", "version": "0.0", "cgroup": "2", "memory_bytes": 8 * 1024 * MIB, "cpus": 4, "os": "Fake OS", "arch": "x86_64", "rootless": False}
+        return {"engine": "fake", "version": "0.0", "cgroup": self.cgroup, "memory_bytes": 8 * 1024 * MIB, "cpus": 4, "os": "Fake OS", "arch": "x86_64", "rootless": False}
 
     def network_create(self, name: str, labels: Mapping[str, str], internal: bool = False, subnet: str = "") -> None:
         """Make a network.
@@ -313,16 +330,37 @@ class FakeRuntime:
         return box
 
     def start(self, name: str) -> None:
-        """Start a container.
+        """Start a container; a k3s node on cgroup v1 without the kubelet's permission stops at once.
 
         Inputs:
             name: its name.
         Returns:
-            Nothing.
+            Nothing. The refusal is what k3s with Kubernetes 1.35 or later does on cgroup v1: the kubelet exits, k3s shuts down, and the log says why
+            followed by a long tail about something else. A real one takes a few seconds to get there; here it is done by the time start returns.
         Calls:
             self.move - Change the state of a container.
+            self.permits_cgroup_v1 - Say whether a node's kubelet was given permission to run on cgroup v1.
+            self.save - Write the state file, when there is one.
         """
-        self.move(name, "running")
+        box = self.move(name, "running")
+        if self.cgroup == "1" and box["labels"].get("io.jdub.role") in ("server", "agent") and not self.permits_cgroup_v1(box):
+            box["state"], box["log"] = "exited", list(K3S_REFUSES)
+            self.save()
+
+    def permits_cgroup_v1(self, box: Dict[str, Any]) -> bool:
+        """Say whether a node's kubelet was given permission to run on cgroup v1.
+
+        Inputs:
+            box: the container's record.
+        Returns:
+            True when a file that ends in .conf, in the kubelet's drop-in folder, sets failCgroupV1 to false: that is how k3s hands settings to its kubelet.
+        Calls:
+            re.search - finds a pattern in text
+            base64.b64decode
+        """
+        return any(path.startswith(KUBELET_DIR) and path.endswith(".conf")
+                   and re.search(r"(?m)^failCgroupV1:\s*false\s*$", base64.b64decode(data).decode("utf-8", "replace")) is not None
+                   for path, data in box["files"].items())
 
     def stop(self, name: str, seconds: int = 10) -> None:
         """Stop a container.
@@ -652,14 +690,16 @@ class FakeRuntime:
         return rows
 
     def logs(self, name: str, tail: int = 20) -> str:
-        """Give a line that says the container is fake.
+        """Give the last lines a container wrote, or a line that says the container is fake.
 
         Inputs:
             name: the container.
-            tail: ignored.
+            tail: how many lines.
         Returns:
             The text.
         Calls:
-            None.
+            self.load - Read the state file, when there is one.
         """
-        return f"(fake log of {name})"
+        self.load()
+        box = self.state["containers"].get(name) or {}
+        return "\n".join((box.get("log") or [f"(fake log of {name})"])[-tail:])

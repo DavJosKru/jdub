@@ -35,6 +35,7 @@ Three settings are not about JDUB's cluster: `JDUB_RUNTIME=fake` and `JDUB_FAKE_
 | `JDUB_K3S_DISABLE` | `traefik servicelb metrics-server` | k3s parts that stay off: the platform brings its own gateway, load balancer and metrics |
 | `JDUB_K3S_ARGS` | empty | more words for 'k3s server', for example --kube-apiserver-arg=... |
 | `JDUB_NODE_CGROUPNS` | empty | host or private for the node containers; empty: the container runtime's own choice |
+| `JDUB_CGROUP_V1` | `allow` | on a runtime that uses cgroup v1: allow lets the nodes start anyway (Kubernetes 1.35 and later refuse it unless told); refuse stops and says how to move to cgroup v2 |
 | `JDUB_NETWORK_INTERNAL` | `0` | 1: the cluster's network has no way out (nothing published on this computer; 'jdub kubectl' still works) |
 | `JDUB_NETWORK_SUBNET` | empty | an address range such as 172.28.0.0/24 for the cluster's network; empty: the runtime chooses |
 | `JDUB_STOP_SECONDS` | `30` | seconds a node gets to stop by itself before it is stopped hard |

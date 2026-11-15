@@ -130,15 +130,16 @@ def needed_images(profile: Profile) -> List[str]:
     return ["k3s"] + [{"registry": "registry", "garage": "garage", "dns": "coredns"}[s] for s in profile.services]
 
 
-def check_runtime(ctx: Context) -> None:
-    """Ask the runtime about itself and say what it found; warn when the machine looks too small.
+def check_runtime(ctx: Context) -> str:
+    """Ask the runtime about itself, say what it found, and warn about a small machine or cgroup v1.
 
     Inputs:
         ctx: the context.
     Returns:
-        Nothing.
+        The cgroup version the runtime reports ("1", "2", or an empty text when it did not say). On cgroup v1 the cluster's nodes are given the kubelet's
+        permission to run on it, unless JDUB_CGROUP_V1 is refuse, which stops here and says how to move to cgroup v2. Any other value is an error.
     Calls:
-        None.
+        JdubError
     """
     info = ctx.rt.info()
     gib = info["memory_bytes"] / GIB
@@ -146,8 +147,16 @@ def check_runtime(ctx: Context) -> None:
     if info["memory_bytes"] and gib < ctx.cfg.as_int("JDUB_MIN_MEMORY_MB", 0) / 1024:
         ctx.emit(f"warning: the runtime offers {gib:.1f} GB and a cluster is happier with at least {ctx.cfg.as_int('JDUB_MIN_MEMORY_MB') / 1024:.1f} GB "
                  "(Docker Desktop sets it in Settings, Resources on a Mac, and in the .wslconfig file on Windows)")
+    mode = ctx.cfg.get("JDUB_CGROUP_V1")
+    if mode not in ("allow", "refuse"):
+        raise JdubError(f"JDUB_CGROUP_V1 is '{mode}': it must be allow or refuse")
     if info["cgroup"] == "1":
-        ctx.emit("warning: the runtime uses cgroup v1; k3s works with it, but JDUB is tested on v2")
+        if mode == "refuse":
+            raise JdubError("the runtime uses cgroup v1 and JDUB_CGROUP_V1 is refuse, so no cluster is made. Move the runtime to cgroup v2 "
+                            "(docs/TROUBLESHOOTING.md says how, on Windows with WSL and on Linux), or set JDUB_CGROUP_V1=allow")
+        ctx.emit("warning: the runtime uses cgroup v1, which Kubernetes 1.35 and later refuse unless told otherwise. JDUB tells the kubelet to accept it "
+                 "(JDUB_CGROUP_V1=allow), and cgroup v2 is the lasting answer: docs/TROUBLESHOOTING.md")
+    return str(info["cgroup"] or "")
 
 
 def up(ctx: Context) -> None:
@@ -161,7 +170,7 @@ def up(ctx: Context) -> None:
         Nothing. It never downloads: a seed that is not there is an error that names the next command. Data from an earlier run is reused.
     Calls:
         profiles.describe
-        check_runtime - Ask the runtime about itself and say what it found; warn when the machine looks too small.
+        check_runtime - Ask the runtime about itself, say what it found, and warn about a small machine or cgroup v1.
         seed.require - Insist that the images a cluster needs and the k3s system images are on this machine.
         needed_images - List the images a profile's cluster is made from.
         profiles.other_shape - Say, when a cluster that exists has another shape than the profile asks for, what to do.
@@ -179,7 +188,7 @@ def up(ctx: Context) -> None:
     """
     p, emit = ctx.profile, ctx.emit
     emit(f"profile: {profiles.describe(p)}")
-    check_runtime(ctx)
+    cgroup = check_runtime(ctx)
     seed.require(ctx.cfg, ctx.rt, ctx.lock, needed_images(p))
     emit(seed.BRIEF)
     found = [m for m in ctx.nodes.machines(p.name) if m.role == "server"]
@@ -194,7 +203,7 @@ def up(ctx: Context) -> None:
         emit("starting the ops host: " + ", ".join(s.role for s in services))
         ctx.nodes.create(p.name, services)
         ops.watch(ctx.nodes, p.name, [s.name for s in services], emit, ctx.sleep)
-    specs = cluster.server_specs(p, ctx.cfg, ctx.lock, keys["token"], seed.airgap_path(ctx.cfg))
+    specs = cluster.server_specs(p, ctx.cfg, ctx.lock, keys["token"], seed.airgap_path(ctx.cfg), cgroup)
     emit(f"starting {specs[0].name}")
     ctx.nodes.create(p.name, specs[:1])
     if len(specs) > 1:

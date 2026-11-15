@@ -1,15 +1,18 @@
 """The life of a cluster: up, down, destroy and kubectl, as written against the nodes contract, on the fake runtime."""
+import base64
 import contextlib
 import io
 import json
 import unittest
 
 from tests import support
-from jdub import JdubError, cluster, lifecycle
+from jdub import JdubError, cluster, lifecycle, seed
 from jdub.runtime_fake import FakeRuntime
 
 GIB = 1024 ** 3
 OPS = ["jdub-a-registry", "jdub-a-garage", "jdub-a-dns"]
+AIRGAP = "/var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst"
+DROPIN = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"
 
 
 class Dying(FakeRuntime):
@@ -536,25 +539,6 @@ class WarningTests(Base):
         lifecycle.up(self.ctx)
         self.assertFalse([l for l in self.lines if l.startswith("warning")])
 
-    def test_cgroup_v1(self):
-        """It works, and the line says what is tested.
-
-        Inputs:
-            None.
-        Returns:
-            Nothing.
-        Calls:
-            self.make
-            self.rt.info
-            lifecycle.up
-            self.assertTrue
-        """
-        self.make()
-        info = self.rt.info()
-        self.rt.info = lambda: dict(info, cgroup="1")
-        lifecycle.up(self.ctx)
-        self.assertTrue([l for l in self.lines if "cgroup v1" in l and l.startswith("warning")])
-
     def test_an_ops_service_that_stops_is_a_warning_not_a_failure(self):
         """The cluster does not need the DNS container yet, so up finishes, and says which one stopped.
 
@@ -602,6 +586,157 @@ class WarningTests(Base):
         self.assertFalse(self.ctx.kubeconfig_path().exists())
         self.assertEqual(self.kube("get", "nodes")[0], 0)
         self.assertEqual(self.rt.inspect("jdub-a-node-1")["NetworkSettings"]["Ports"], {})
+
+
+class CgroupTests(Base):
+    """A runtime on cgroup v1: Kubernetes 1.35 and later refuse it unless the kubelet is told it may."""
+
+    def test_the_node_is_given_the_permission_and_the_cluster_starts(self):
+        """On cgroup v1 the node gets the kubelet's permission, one warning says so, and the cluster comes up.
+
+        Without the permission the node stops at once, as it did on the first real run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.assertIn
+            base64.b64decode
+        """
+        self.make(cgroup="1")
+        lifecycle.up(self.ctx)
+        warnings = [line for line in self.lines if line.startswith("warning")]
+        self.assertEqual(len(warnings), 1)
+        for word in ("the runtime uses cgroup v1", "1.35", "JDUB_CGROUP_V1=allow", "docs/TROUBLESHOOTING.md"):
+            self.assertIn(word, warnings[0])
+        self.assertEqual(self.lines[-1], "cluster ready")
+        node = self.rt.state["containers"]["jdub-a-node-1"]
+        self.assertEqual(node["state"], "running")
+        self.assertIn("failCgroupV1: false", base64.b64decode(node["files"][DROPIN]).decode("utf-8"))
+
+    def test_cgroup_v2_gets_no_drop_in_and_no_warning(self):
+        """On cgroup v2 the node carries the system images only, and nothing is said.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(sorted(self.rt.state["containers"]["jdub-a-node-1"]["files"]), [AIRGAP])
+        self.assertEqual([line for line in self.lines if line.startswith("warning")], [])
+
+    def test_a_three_node_cluster_gives_every_node_the_permission(self):
+        """Each of the three nodes gets the file, because each has a kubelet.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+        """
+        self.make("A3", cgroup="1")
+        lifecycle.up(self.ctx)
+        self.assertEqual([DROPIN in self.rt.state["containers"][f"jdub-a-node-{n}"]["files"] for n in (1, 2, 3)], [True] * 3)
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_refuse_stops_before_anything_is_made(self):
+        """With JDUB_CGROUP_V1=refuse a cgroup v1 runtime is an error that says how to move to v2.
+
+        On cgroup v2 the setting changes nothing.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+        """
+        self.make(cgroup="1")
+        self.lab.cfg.values["JDUB_CGROUP_V1"] = "refuse"
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        for word in ("the runtime uses cgroup v1", "JDUB_CGROUP_V1 is refuse", "no cluster is made", "docs/TROUBLESHOOTING.md", "JDUB_CGROUP_V1=allow"):
+            self.assertIn(word, str(caught.exception))
+        self.assertEqual((self.names(), self.rt.state["networks"], self.rt.state["volumes"]), ([], {}, {}))
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_the_setting_must_be_allow_or_refuse(self):
+        """Any other word is an error, on either kind of runtime, and nothing is made.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+        """
+        for host in ("1", "2"):
+            self.make(cgroup=host)
+            self.lab.cfg.values["JDUB_CGROUP_V1"] = "maybe"
+            with self.assertRaises(JdubError) as caught:
+                lifecycle.up(self.ctx)
+            self.assertEqual(str(caught.exception), "JDUB_CGROUP_V1 is 'maybe': it must be allow or refuse")
+            self.assertEqual(self.names(), [])
+
+    def test_a_node_an_earlier_run_made_without_the_permission_is_mended_by_destroy_and_up(self):
+        """A node made without the permission is mended by 'destroy' and 'up', and 'up' says so.
+
+        'up' does not put the file into a node that has already run, so that nothing a person changed in it is overwritten.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.ctx.nodes.create
+            cluster.server_specs
+            seed.airgap_path
+            self.assertEqual
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertLess
+            lifecycle.destroy
+        """
+        self.make(cgroup="1")
+        self.ctx.nodes.create("jdub-a", cluster.server_specs(self.ctx.profile, self.lab.cfg, self.ctx.lock, "tok", seed.airgap_path(self.lab.cfg)))
+        self.assertEqual(self.rt.state["containers"]["jdub-a-node-1"]["state"], "exited")
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        text = str(caught.exception)
+        for word in ("jdub-a-node-1 stopped by itself", "kubelet is configured to not run on a host using cgroup v1", "'jdub destroy' and then 'jdub up'"):
+            self.assertIn(word, text)
+        self.assertLess(self.clock.now, 10)
+        lifecycle.destroy(self.ctx)
+        self.assertIn("jdub-a-node-1-data", self.rt.state["volumes"])
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.rt.state["containers"]["jdub-a-node-1"]["state"], "running")
 
 
 class DownAndDestroyTests(Base):

@@ -22,6 +22,11 @@ from jdub.settings import Settings
 
 DATA = "/var/lib/rancher/k3s"
 KUBECTL = ["k3s", "kubectl"]
+DROPIN = f"{DATA}/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"       # k3s hands this folder to the kubelet (k3s 1.32 and later); its own file there is 00-k3s-defaults.conf
+CGROUP_V1_CONF = ("# Written by JDUB because the container runtime uses cgroup v1. Kubernetes 1.35 and later start the kubelet on it only when told to,\n"
+                  "# and the project calls that a temporary way out. The lasting answer is a runtime on cgroup v2 (docs/TROUBLESHOOTING.md).\n"
+                  "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfailCgroupV1: false\n")
+REASON = re.compile(r"^Error:|^F\d{4} |level=fatal|Shutdown request received|\bpanic:")        # the lines k3s and the kubelet end with; warnings and retries are not among them
 
 
 def secrets_file(cfg: Settings, cluster: str) -> Path:
@@ -97,7 +102,7 @@ def node_names(cluster: str, count: int) -> List[str]:
     return [f"{cluster}-node-{number}" for number in range(1, count + 1)]
 
 
-def server_specs(profile: Profile, cfg: Settings, lock: Lock, token: str, airgap: Path) -> List[Spec]:
+def server_specs(profile: Profile, cfg: Settings, lock: Lock, token: str, airgap: Path, cgroup: str = "") -> List[Spec]:
     """Describe the k3s servers of the cluster: the first starts it and the rest join it.
 
     Inputs:
@@ -106,18 +111,21 @@ def server_specs(profile: Profile, cfg: Settings, lock: Lock, token: str, airgap
         lock: the versions.
         token: the cluster's join key.
         airgap: the k3s system images from the seed, put into each node so that it never pulls them.
+        cgroup: the cgroup version the runtime reports. "1" adds the kubelet's permission to run on it (CGROUP_V1_CONF); Kubernetes 1.35 and later refuse without it.
     Returns:
         One Spec per node. With three nodes every node is a control-plane node that also runs workloads, so the cluster survives the loss of one.
     Calls:
         node_names - Name the nodes of a cluster.
-        Spec - A request for one machine. Neutral words only; an adapter reads `hints` when it knows them and ignores them when it does not.
         File - A file to put into a machine before it starts: its contents, or a file on this computer to copy (for the large ones).
+        CGROUP_V1_CONF.encode
+        Spec - A request for one machine. Neutral words only; an adapter reads `hints` when it knows them and ignores them when it does not.
         Disk - A place where a machine keeps data that outlives it: a volume for a container, a block disk for a virtual machine.
     """
     names = node_names(profile.name, profile.nodes)
     base = ["server", "--write-kubeconfig-mode=644", "--tls-san=127.0.0.1", "--tls-san=localhost"]
     base += [f"--disable={item}" for item in cfg.words("JDUB_K3S_DISABLE")] + cfg.words("JDUB_K3S_ARGS")
     port = cfg.as_int("JDUB_API_PORT", 1, 65535)
+    files = (File(f"{DATA}/agent/images/{airgap.name}", source=str(airgap)),) + ((File(DROPIN, CGROUP_V1_CONF.encode("utf-8")),) if cgroup == "1" else ())
     found = []
     for number, name in enumerate(names):
         command = base + [f"--node-name={name}", f"--tls-san={name}"]
@@ -125,7 +133,7 @@ def server_specs(profile: Profile, cfg: Settings, lock: Lock, token: str, airgap
             command.append("--cluster-init" if number == 0 else f"--server=https://{names[0]}:6443")
         found.append(Spec(
             name=name, role="server", image=lock.image("k3s"), command=tuple(command), env={"K3S_TOKEN": token},
-            files=(File(f"{DATA}/agent/images/{airgap.name}", source=str(airgap)),), disks=(Disk("data", DATA),),
+            files=files, disks=(Disk("data", DATA),),
             ports=(("127.0.0.1", port + number, 6443),), memory_mb=profile.node_memory_mb,
             hints={"privileged": True, "tmpfs": ["/run", "/var/run"], "ulimits": ["nofile=65535:65535", "nproc=65535"]}))
     return found
@@ -179,6 +187,63 @@ def view(nodes: Nodes, cluster: str) -> Dict[str, Any]:
     return state
 
 
+def reasons(text: str, limit: int = 3) -> List[str]:
+    """Pick the lines of a node's log that say why it failed.
+
+    Inputs:
+        text: the log.
+        limit: how many lines at most.
+    Returns:
+        The first lines that end a node's own program (an Error: line, a fatal line, a shutdown request), each cut at 600 characters. Warnings and
+        the retries before them are not among them.
+    Calls:
+        REASON.search
+    """
+    return [line.strip()[:600] for line in text.splitlines() if REASON.search(line)][:limit]
+
+
+def advice(text: str) -> str:
+    """Give the next step when a node's log shows a cause that JDUB knows.
+
+    Inputs:
+        text: the node's log.
+    Returns:
+        A sentence, or an empty text when the cause is not one JDUB knows.
+    Calls:
+        None.
+    """
+    if "cgroup v1" in text:
+        return ("That is Kubernetes 1.35 and later refusing a runtime on cgroup v1. JDUB gives the node the permission when it makes it (JDUB_CGROUP_V1=allow), "
+                "so a node that an earlier run made without it has to be made again: 'jdub destroy' and then 'jdub up' (its data is kept). "
+                "The lasting answer is a runtime on cgroup v2 (docs/TROUBLESHOOTING.md)")
+    return ""
+
+
+def account(nodes: Nodes, machine: Machine, what: str) -> str:
+    """Write what a node's log shows, for an error message: the reason, the last lines, the next step.
+
+    Inputs:
+        nodes: the adapter.
+        machine: the node.
+        what: the first sentence: what happened.
+    Returns:
+        The text. The reason comes first because a node writes a lot after it fails, and the last lines alone then hide it.
+    Calls:
+        reasons - Pick the lines of a node's log that say why it failed.
+        advice - Give the next step when a node's log shows a cause that JDUB knows.
+    """
+    log = nodes.logs(machine, 300)
+    why = reasons(log)
+    parts = [what]
+    if why:
+        parts.append("What it said:\n" + "\n".join(f"  {line}" for line in why))
+    parts.append(f"The last lines of {machine.name}:\n" + "\n".join(log.splitlines()[-8:]))
+    note = advice(log)
+    if note:
+        parts.append(note)
+    return "\n".join(parts)
+
+
 def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Callable[[str], None],
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep, dns: bool = True) -> None:
     """Wait until the expected number of nodes are Ready and, when asked, the cluster's DNS is up.
@@ -193,10 +258,12 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
         sleep: waits (tests replace it).
         dns: False does not wait for the cluster's DNS (the first node of a cluster of three is waited for before the others start).
     Returns:
-        Nothing. When time runs out the error names what is missing and shows the last lines a node wrote, since that is where the reason is.
+        Nothing. A node that has stopped by itself cannot start again (nodes are made to stay stopped), so when fewer servers are running than
+        are expected the error comes at once, with the lines that say why. When time runs out instead, the error names what is missing and shows the same.
     Calls:
         view - Ask the cluster how it is, through the first server that is running.
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+        account - Write what a node's log shows, for an error message: the reason, the last lines, the next step.
     """
     deadline = clock() + cfg.as_int("JDUB_UP_WAIT", 10)
     last = ""
@@ -209,11 +276,15 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
             last = line
         if state["serving"] and state["ready"] >= expect and (state["coredns"] or not dns):
             return
+        servers = [m for m in nodes.machines(cluster) if m.role == "server"]
+        stopped = [m for m in servers if m.state != "running"]
+        if stopped and len(servers) - len(stopped) < expect:
+            raise JdubError(account(nodes, stopped[0], f"{stopped[0].name} stopped by itself, so the cluster cannot become ready ({line}).")
+                            + "\nIt is left as it is: 'jdub status' shows how it is")
         if clock() > deadline:
-            running = [m for m in nodes.machines(cluster) if m.role == "server"]
-            tail = nodes.logs(running[0], 15) if running else ""
-            raise JdubError(f"the cluster was not ready after {cfg.get('JDUB_UP_WAIT')} seconds ({line}). The first node's last lines:\n{tail}\n"
-                            "It is still there: 'jdub status' shows how it is, and JDUB_UP_WAIT gives it more time")
+            text = f"the cluster was not ready after {cfg.get('JDUB_UP_WAIT')} seconds ({line})."
+            raise JdubError((account(nodes, servers[0], text) if servers else text)
+                            + "\nIt is still there: 'jdub status' shows how it is, and JDUB_UP_WAIT gives it more time")
         sleep(cfg.as_int("JDUB_POLL_SECONDS", 1, 60))
 
 

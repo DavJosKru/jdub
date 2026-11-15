@@ -34,6 +34,120 @@ def make(rt, name, role="server", volumes=(), ports=(), network="n", files=None)
         rt.copy_in(name, path, data)
 
 
+class CgroupTests(unittest.TestCase):
+    """A host on cgroup v1 stops a k3s node whose kubelet was not given permission, as Kubernetes 1.35 and later do."""
+
+    CONF = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"
+    ALLOW = b"apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfailCgroupV1: false\n"
+
+    def started(self, rt, files=None, role="server"):
+        """Make a container of a role with files in it, start it, and say how it is.
+
+        Inputs:
+            rt: the fake runtime.
+            files: path to bytes.
+            role: its role.
+        Returns:
+            Its state: created, running or exited.
+        Calls:
+            make - Create a container of a role on a network, and put files into it.
+        """
+        make(rt, "n1", role=role, files=files)
+        rt.start("n1")
+        return rt.inspect("n1")["State"]["Status"]
+
+    def test_a_server_without_the_permission_stops_at_once_and_its_log_says_why(self):
+        """On cgroup v1 it exits as soon as it starts; the reason is in the log, not in its last lines.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.assertEqual
+            self.started - Make a container of a role with files in it, start it, and say how it is.
+            self.assertIn
+            self.assertNotIn
+        """
+        rt = FakeRuntime(images=["img"], cgroup="1")
+        self.assertEqual(rt.info()["cgroup"], "1")
+        self.assertEqual(self.started(rt), "exited")
+        self.assertIn("kubelet is configured to not run on a host using cgroup v1", rt.logs("n1", 100))
+        tail = rt.logs("n1", 5)
+        self.assertEqual(len(tail.splitlines()), 5)
+        self.assertNotIn("cgroup v1", tail)
+
+    def test_the_permission_keeps_it_running(self):
+        """A .conf file in the kubelet's folder that sets failCgroupV1 to false lets the node run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.assertEqual
+            self.started - Make a container of a role with files in it, start it, and say how it is.
+        """
+        rt = FakeRuntime(images=["img"], cgroup="1")
+        self.assertEqual(self.started(rt, {self.CONF: self.ALLOW}), "running")
+        self.assertEqual(rt.logs("n1"), "(fake log of n1)")
+
+    def test_only_the_right_file_counts(self):
+        """The wrong folder, the wrong ending, the wrong value and a comment are not permission.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.ALLOW.replace
+            self.assertEqual
+            self.started - Make a container of a role with files in it, start it, and say how it is.
+            FakeRuntime
+        """
+        folder = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/"
+        for path, data in ((folder.replace("kubelet.conf.d", "other.d") + "10.conf", self.ALLOW), (folder + "10-jdub.yaml", self.ALLOW),
+                           (folder + "10-jdub.conf", self.ALLOW.replace(b"false", b"true")), (folder + "10-jdub.conf", b"# failCgroupV1: false\n"),
+                           (folder + "10-jdub.conf", b"failCgroupV1: false # not on a line of its own\n")):
+            self.assertEqual(self.started(FakeRuntime(images=["img"], cgroup="1"), {path: data}), "exited", (path, data))
+
+    def test_cgroup_v2_and_the_other_roles_are_not_affected(self):
+        """A server on cgroup v2 runs with no file, and on v1 the other roles run too.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            self.started - Make a container of a role with files in it, start it, and say how it is.
+            FakeRuntime
+        """
+        self.assertEqual(self.started(FakeRuntime(images=["img"])), "running")
+        self.assertEqual(self.started(FakeRuntime(images=["img"], cgroup="2")), "running")
+        for role in ("registry", "object-store", "dns"):
+            self.assertEqual(self.started(FakeRuntime(images=["img"], cgroup="1"), role=role), "running")
+
+    def test_logs_gives_the_last_lines_asked_for(self):
+        """The last lines, no more than asked, from the log the fake was given.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "n1")
+        rt.state["containers"]["n1"]["log"] = ["one", "two", "three", "four"]
+        self.assertEqual((rt.logs("n1", 2), rt.logs("n1", 99), rt.logs("nobody")), ("three\nfour", "one\ntwo\nthree\nfour", "(fake log of nobody)"))
+
+
 class BasicsTests(unittest.TestCase):
     """Creating, starting and removing."""
 

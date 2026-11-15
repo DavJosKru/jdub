@@ -4,11 +4,23 @@ import stat
 import unittest
 
 from tests import support
-from jdub import JdubError, cluster, profile as profiles, seed
+from jdub import JdubError, cluster, profile as profiles, seed, yamlish
 from jdub.lock import Lock
 from jdub.nodes.container import ContainerNodes
+from jdub.nodes.contract import Access, Machine
 
 AIRGAP = "/var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst"
+DROPIN = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"
+# Lines copied from the log of a real run: k3s v1.36.6 in a container on a cgroup v1 host (WSL 2, Docker). First what every start writes (a retry, a
+# warning, a klog error that means nothing), then the two lines that say why the node stopped, then what it wrote while it shut down.
+RETRY = 'time="2026-11-15T05:23:50Z" level=error msg="Sending HTTP/1.1 503 response to 127.0.0.1:60240: runtime core not ready"'
+EMPTY = 'E1115 05:23:50.388261      44 options.go:205] The manifest file is empty, ignoring.'
+QUOTAS = 'time="2026-11-15T05:23:51Z" level=warning msg="Disabling CPU quotas due to missing cpu controller or cpu.cfs_period_us"'
+ERROR = 'Error: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1. cgroup v1 support is unsupported and will be removed in a future release, path: &TypeMeta{Kind:,APIVersion:,}'
+SHUTDOWN = 'time="2026-11-15T05:23:54Z" level=error msg="Shutdown request received: \\"kubelet exited: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1. cgroup v1 support is unsupported and will be removed in a future release, path: &TypeMeta{Kind:,APIVersion:,}\\""'
+AFTER = 'time="2026-11-15T05:23:54Z" level=error msg="Failed to migrate node-password secrets: context canceled"'
+WATCH = 'E1115 05:23:54.173581      44 reflector.go:227] "Failed to watch" err="failed to list *v1.Addon: the server could not find the requested resource (get addons.meta.k8s.io)" logger="UnhandledError" reflector="k8s.io/client-go@v1.36.6-k3s1/tools/cache/reflector.go:343" type="*v1.Addon"'
+REAL = (RETRY, EMPTY, QUOTAS, ERROR, SHUTDOWN, AFTER, WATCH) + tuple(f'time="2026-11-15T05:23:54Z" level=info msg="Imported docker.io/rancher/mirrored-image-{n}"' for n in range(20))
 
 
 class SpecTests(unittest.TestCase):
@@ -30,11 +42,12 @@ class SpecTests(unittest.TestCase):
         self.addCleanup(self.lab.close)
         self.lock = Lock.read(self.lab.cfg)
 
-    def specs(self, variant):
+    def specs(self, variant, cgroup=""):
         """Ask for the machines of a variant.
 
         Inputs:
             variant: A1 or A3.
+            cgroup: the cgroup version the runtime reports (empty: it did not say).
         Returns:
             The Specs.
         Calls:
@@ -42,7 +55,7 @@ class SpecTests(unittest.TestCase):
             profiles.load
             seed.airgap_path
         """
-        return cluster.server_specs(profiles.load(self.lab.cfg, variant), self.lab.cfg, self.lock, "tok", seed.airgap_path(self.lab.cfg))
+        return cluster.server_specs(profiles.load(self.lab.cfg, variant), self.lab.cfg, self.lock, "tok", seed.airgap_path(self.lab.cfg), cgroup)
 
     def test_one_node(self):
         """A1 is one k3s server that starts its own cluster, with the parts the platform replaces switched off.
@@ -87,6 +100,37 @@ class SpecTests(unittest.TestCase):
         self.assertEqual(one.hints["privileged"], True)
         self.assertEqual(one.hints["tmpfs"], ["/run", "/var/run"])
         self.assertEqual(one.hints["ulimits"], ["nofile=65535:65535", "nproc=65535"])
+
+    def test_a_cgroup_v1_runtime_gives_every_node_the_kubelet_permission(self):
+        """On cgroup v1 each node carries a kubelet drop-in file; on v2 or when unknown it carries none.
+
+        Kubernetes 1.35 and later refuse to start the kubelet on cgroup v1 unless failCgroupV1 is false, and k3s reads the settings in the folder.
+        The file must end in .conf and sort after the one k3s writes itself (00-k3s-defaults.conf), so that it is read and wins.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.specs - Ask for the machines of a variant.
+            self.assertEqual
+            yamlish.loads
+            self.assertTrue
+            DROPIN.endswith
+            self.assertGreater
+            DROPIN.rsplit
+        """
+        for variant in ("A1", "A3"):
+            for node in self.specs(variant, "1"):
+                self.assertEqual([f.path for f in node.files], [AIRGAP, DROPIN])
+        drop = self.specs("A1", "1")[0].files[1]
+        self.assertEqual(yamlish.loads(drop.data.decode("utf-8")), {"apiVersion": "kubelet.config.k8s.io/v1beta1", "kind": "KubeletConfiguration", "failCgroupV1": False})
+        self.assertEqual((drop.source, drop.mode), ("", 0o644))
+        self.assertTrue(DROPIN.endswith(".conf"))
+        self.assertGreater(DROPIN.rsplit("/", 1)[1], "00-k3s-defaults.conf")
+        for known in ("2", ""):
+            for node in self.specs("A3", known):
+                self.assertEqual([f.path for f in node.files], [AIRGAP])
 
     def test_three_nodes_join_the_first(self):
         """A3 is three servers: the first starts etcd and the others join it by name.
@@ -147,6 +191,156 @@ class SpecTests(unittest.TestCase):
         """
         self.assertEqual(cluster.node_names("x", 3), ["x-node-1", "x-node-2", "x-node-3"])
         self.assertEqual(cluster.node_names("x", 0), [])
+
+
+class Talks:
+    """An adapter that only has a log to read, as the node of a test has."""
+
+    def __init__(self, text):
+        """Keep the log.
+
+        Inputs:
+            text: the log.
+        Returns:
+            Nothing.
+        Calls:
+            None.
+        """
+        self.text = text
+
+    def logs(self, machine, tail=20):
+        """Give the last lines, as an adapter does.
+
+        Inputs:
+            machine: ignored.
+            tail: how many lines.
+        Returns:
+            The text.
+        Calls:
+            self.text.splitlines
+        """
+        return "\n".join(self.text.splitlines()[-tail:])
+
+
+class ReasonTests(unittest.TestCase):
+    """Reading what a node that failed has written."""
+
+    def test_the_reason_is_picked_out_of_the_noise_of_a_real_log(self):
+        """In the log of a real node that stopped, the two lines that end it are picked and no others.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            cluster.reasons
+        """
+        self.assertEqual(cluster.reasons("\n".join(REAL)), [ERROR, SHUTDOWN])
+        self.assertEqual(cluster.reasons("\n".join(reversed(REAL))), [SHUTDOWN, ERROR])
+
+    def test_how_many_and_how_long(self):
+        """At most the limit is given, lines are cut at 600 characters, and a quiet log gives nothing.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            cluster.reasons
+        """
+        self.assertEqual(cluster.reasons("\n".join(["Error: one", "Error: two", "Error: three", "Error: four"])), ["Error: one", "Error: two", "Error: three"])
+        self.assertEqual(cluster.reasons("\n".join(["Error: one", "Error: two"]), limit=1), ["Error: one"])
+        (long,) = cluster.reasons("Error: " + "x" * 2000)
+        self.assertEqual(len(long), 600)
+        self.assertEqual(cluster.reasons("\n".join([RETRY, EMPTY, QUOTAS, AFTER, WATCH])), [])
+        self.assertEqual(cluster.reasons(""), [])
+
+    def test_the_other_ways_a_node_ends(self):
+        """A fatal line of k3s or the kubelet and a panic count; a word inside a message does not.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            cluster.reasons
+        """
+        fatal = 'time="2026-11-15T05:23:50Z" level=fatal msg="starting kubernetes: preparing server: init cluster datastore and https: listen tcp :6443: bind: address already in use"'
+        klog = "F1115 05:23:50.170281      44 server.go:158] a fatal one"
+        panic = "panic: runtime error: invalid memory address or nil pointer dereference"
+        quiet = ['time="x" level=info msg="Error: this is only a message"', 'time="x" level=warning msg="not fatal at all"', "  Error: indented is not a start"]
+        self.assertEqual(cluster.reasons("\n".join(quiet + [fatal, klog, panic])), [fatal, klog, panic])
+        self.assertEqual(cluster.reasons("\n".join(quiet)), [])
+
+    def test_the_advice_is_given_for_cgroup_v1_and_for_nothing_else(self):
+        """The cgroup v1 refusal gets the way out; any other log gets no advice.
+
+        The advice names the two commands, says the data is kept, and points to the guide.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            cluster.advice
+            self.assertIn
+            self.assertEqual
+        """
+        said = cluster.advice("\n".join(REAL))
+        for word in ("1.35", "JDUB_CGROUP_V1=allow", "'jdub destroy' and then 'jdub up'", "data is kept", "docs/TROUBLESHOOTING.md"):
+            self.assertIn(word, said)
+        self.assertEqual(cluster.advice("\n".join([RETRY, QUOTAS, AFTER])), "")
+        self.assertEqual(cluster.advice(""), "")
+
+    def test_the_account_puts_the_reason_before_the_last_lines(self):
+        """The reason comes above the last lines, which alone would hide it.
+
+        The last lines are eight, and the reason is not among them.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Machine
+            Access
+            cluster.account
+            Talks - An adapter that only has a log to read, as the node of a test has.
+            self.assertLess
+            self.assertEqual
+            self.assertNotIn
+        """
+        node = Machine("jdub-a-node-1", "server", "stopped", "", Access("exec", "jdub-a-node-1"))
+        text = cluster.account(Talks("\n".join(REAL)), node, "jdub-a-node-1 stopped by itself.")
+        marks = ["jdub-a-node-1 stopped by itself.", "What it said:", ERROR, SHUTDOWN, "The last lines of jdub-a-node-1:", "'jdub destroy' and then 'jdub up'"]
+        self.assertLess(*[text.index(marks[0]), text.index(marks[1])])
+        positions = [text.index(mark) for mark in marks]
+        self.assertEqual(positions, sorted(positions))
+        tail = text.split("The last lines of jdub-a-node-1:\n", 1)[1].split("\nThat is Kubernetes", 1)[0]
+        self.assertEqual(len(tail.splitlines()), 8)
+        self.assertNotIn("Error: failed to validate", tail)
+        self.assertEqual(text.count("Error: failed to validate kubelet configuration"), 1)         # the ERROR line, once: it is not repeated among the last lines
+        self.assertEqual(text.count("failed to validate kubelet configuration"), 2)                # and the SHUTDOWN line repeats the words
+
+    def test_a_log_with_no_reason_and_no_known_cause_is_only_its_last_lines(self):
+        """With nothing to pick and no known cause, there is only the sentence and the last lines.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Machine
+            Access
+            self.assertEqual
+            cluster.account
+            Talks - An adapter that only has a log to read, as the node of a test has.
+        """
+        node = Machine("jdub-a-node-1", "server", "running", "172.28.0.2", Access("exec", "jdub-a-node-1"))
+        self.assertEqual(cluster.account(Talks("one\ntwo"), node, "It is slow."), "It is slow.\nThe last lines of jdub-a-node-1:\none\ntwo")
 
 
 class SecretsTests(unittest.TestCase):
@@ -258,12 +452,13 @@ class RunningTests(unittest.TestCase):
         self.clock = support.Clock()
         self.lines = []
 
-    def make(self, variant="A1", **runtime):
+    def make(self, variant="A1", specs_for="", **runtime):
         """Make the nodes of a variant on a fake runtime.
 
         Inputs:
             variant: A1 or A3.
-            runtime: arguments of FakeRuntime (ready_after, never_ready).
+            specs_for: the cgroup version the nodes are asked for as for ("1" gives them the kubelet's permission, as 'jdub up' does on cgroup v1).
+            runtime: arguments of FakeRuntime (ready_after, never_ready, cgroup).
         Returns:
             The runtime, the adapter and the profile.
         Calls:
@@ -277,7 +472,7 @@ class RunningTests(unittest.TestCase):
         rt = self.lab.runtime(**runtime)
         nodes = ContainerNodes(rt, self.lab.cfg)
         chosen = profiles.load(self.lab.cfg, variant)
-        nodes.create(chosen.name, cluster.server_specs(chosen, self.lab.cfg, Lock.read(self.lab.cfg), "tok", seed.airgap_path(self.lab.cfg)))
+        nodes.create(chosen.name, cluster.server_specs(chosen, self.lab.cfg, Lock.read(self.lab.cfg), "tok", seed.airgap_path(self.lab.cfg), specs_for))
         return rt, nodes, chosen
 
     def wait(self, nodes, chosen, **more):
@@ -442,6 +637,136 @@ class RunningTests(unittest.TestCase):
         self.assertIn("(fake log of jdub-a-node-1)", text)
         self.assertIn("It is still there", text)
         self.assertGreaterEqual(self.clock.now, 30)
+
+    def test_a_node_that_stopped_ends_the_wait_at_once_and_says_why(self):
+        """The error comes on the first look, with the reason from the node's log, not after JDUB_UP_WAIT.
+
+        This is what a runtime on cgroup v1 did in the first real run: the node stopped nine seconds in, JDUB waited five minutes, and then it showed
+        the last lines of a log whose reason was further up.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.assertRaises
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertLess
+            self.assertIn
+            self.assertNotIn
+            self.assertEqual
+        """
+        _, nodes, chosen = self.make(cgroup="1")
+        with self.assertRaises(JdubError) as caught:
+            self.wait(nodes, chosen)
+        text = str(caught.exception)
+        self.assertLess(self.clock.now, 10)
+        self.assertIn("jdub-a-node-1 stopped by itself, so the cluster cannot become ready (waiting for the cluster: the API does not answer yet).", text)
+        self.assertIn("What it said:\n  Error: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1.", text)
+        self.assertIn("'jdub destroy' and then 'jdub up'", text)
+        self.assertIn("It is left as it is: 'jdub status' shows how it is", text)
+        self.assertNotIn("was not ready after", text)
+        self.assertEqual(self.lines, ["waiting for the cluster: the API does not answer yet"])
+
+    def test_the_permission_lets_a_node_on_cgroup_v1_start(self):
+        """With the permission that 'jdub up' gives on cgroup v1, the nodes start and the wait ends well.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertEqual
+        """
+        _, nodes, chosen = self.make("A3", specs_for="1", cgroup="1")
+        self.wait(nodes, chosen)
+        self.assertEqual(self.lines, ["waiting for the cluster: 3 of 3 node(s) ready"])
+
+    def test_one_of_three_stopped_ends_a_wait_for_three_at_once(self):
+        """With three expected and one stopped, only two can ever be ready: the error names the stopped one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.assertRaises
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertIn
+            self.assertLess
+        """
+        _, nodes, chosen = self.make("A3")
+        nodes.stop(chosen.name, ["jdub-a-node-2"])
+        with self.assertRaises(JdubError) as caught:
+            self.wait(nodes, chosen)
+        self.assertIn("jdub-a-node-2 stopped by itself", str(caught.exception))
+        self.assertIn("(waiting for the cluster: 2 of 3 node(s) ready)", str(caught.exception))
+        self.assertLess(self.clock.now, 10)
+
+    def test_a_stopped_node_that_is_not_needed_does_not_end_the_wait(self):
+        """With one of three stopped, a wait for two ends well: that is how the failover check waits.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertEqual
+        """
+        _, nodes, chosen = self.make("A3")
+        nodes.stop(chosen.name, ["jdub-a-node-1"])
+        self.wait(nodes, chosen, expect=2)
+        self.assertEqual(self.lines, ["waiting for the cluster: 2 of 2 node(s) ready"])
+
+    def test_a_stopped_node_that_is_not_needed_is_passed_by_while_the_others_are_slow(self):
+        """The two that are needed are still starting and the third is stopped: the wait goes on and ends well.
+
+        The check for a stopped node is made on every look that finds the cluster not ready, so this is the look that tests it: one running server
+        fewer than there are is no reason to stop as long as the number that is needed can still be reached.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertEqual
+        """
+        _, nodes, chosen = self.make("A3", ready_after=1)
+        nodes.stop(chosen.name, ["jdub-a-node-1"])
+        self.wait(nodes, chosen, expect=2)
+        self.assertEqual(self.clock.now, 1)
+        self.assertEqual(self.lines, ["waiting for the cluster: 0 of 2 node(s) ready, cluster DNS not up yet", "waiting for the cluster: 2 of 2 node(s) ready"])
+
+    def test_a_node_that_is_slow_is_waited_for_and_its_reason_is_shown(self):
+        """A node that runs but is not ready is waited for; when time is up the reason lines come first.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make - Make the nodes of a variant on a fake runtime.
+            self.assertRaises
+            self.wait - Wait for the cluster with the test's clock.
+            self.assertGreaterEqual
+            self.assertIn
+        """
+        rt, nodes, chosen = self.make(never_ready=True)
+        rt.state["containers"]["jdub-a-node-1"]["log"] = list(REAL)
+        with self.assertRaises(JdubError) as caught:
+            self.wait(nodes, chosen)
+        text = str(caught.exception)
+        self.assertGreaterEqual(self.clock.now, 30)
+        self.assertIn("the cluster was not ready after 30 seconds (waiting for the cluster: 0 of 1 node(s) ready, cluster DNS not up yet).\nWhat it said:\n  " + ERROR, text)
+        self.assertIn("It is still there", text)
 
     def test_kubeconfig_points_at_this_computer(self):
         """The server address uses the published port, and the names inside are the cluster's own.
