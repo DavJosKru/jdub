@@ -1,0 +1,79 @@
+"""Run every test file one after the other and report which passed, failed or were skipped.
+
+    python3 tests/run_all.py            all of them
+    python3 tests/run_all.py lifecycle  the files whose name contains the word
+    python3 -m unittest tests.test_cli  one file, with its own output
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FILES = [
+    "tests/test_yamlish.py",
+    "tests/test_schema.py",
+    "tests/test_settings.py",
+    "tests/test_runtime.py",
+    "tests/test_runtime_fake.py",
+    "tests/test_nodes.py",
+    "tests/test_cluster.py",
+    "tests/test_ops.py",
+    "tests/test_seed.py",
+    "tests/test_lifecycle.py",
+    "tests/test_status_measure.py",
+    "tests/test_accept.py",
+    "tests/test_cli.py",
+    "tests/test_lint.py",
+    "tests/test_sam_contract.py",
+    "tests/test_repo_rules.py",
+    "tests/test_docs.py",
+]
+
+
+def run_one(name: str) -> tuple:
+    """Run one test file in its own process.
+
+    Inputs:
+        name: the file, from the repository folder.
+    Returns:
+        (tests run, tests skipped, whether it passed, the output).
+    Calls:
+        subprocess.run - runs an outside command and waits
+        re.search - finds a pattern in text
+    """
+    module = name[:-3].replace("/", ".")
+    done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=REPO, capture_output=True, text=True, timeout=900)
+    text = done.stdout + done.stderr
+    ran = re.search(r"Ran (\d+) test", text)
+    skipped = re.search(r"skipped=(\d+)", text)
+    return (int(ran.group(1)) if ran else 0, int(skipped.group(1)) if skipped else 0, done.returncode == 0 and bool(ran), text)
+
+
+def main(words: list) -> int:
+    """Run the files that fit the words, and print one line for each and a total.
+
+    Inputs:
+        words: parts of file names (none: all files).
+    Returns:
+        0 when every file passed, else 1. The output of a file that failed is shown.
+    Calls:
+        run_one - Run one test file in its own process.
+    """
+    chosen = [f for f in FILES if not words or any(w in f for w in words)]
+    total, bad = 0, []
+    for name in chosen:
+        ran, skipped, ok, text = run_one(name)
+        total += ran
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: {ran} test(s)" + (f", {skipped} skipped" if skipped else ""), flush=True)
+        if not ok:
+            bad.append(name)
+            print(text)
+    print(f"{total} tests in {len(chosen)} files: " + ("all passed" if not bad else f"{len(bad)} file(s) failed: {', '.join(bad)}"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,68 @@
+# Air-gapped operation
+
+JDUB works with no internet, always. Nothing in it reaches for the internet while it makes, runs, stops or removes a cluster. The one thing that needs a connection is fetching the files a cluster is made from, and that is a separate command that you run once, on a computer that has a connection, or not at all if someone gives you the files.
+
+## What you will have at the end
+
+A cluster made on a computer with no connection, and a way to check that it really had none.
+
+## What you need first
+
+The words of this page: a **seed** is the folder of everything a cluster is made from, a **builder** is a computer that has a connection and makes the seed, and the **lock** is the list of exact versions (and, after the first build, exact digests) that the seed is checked against.
+
+## What is in a seed
+
+| File | What it is |
+| --- | --- |
+| `images.tar` | The container images of the cluster, saved as one archive: k3s, the registry, the object store and the DNS server |
+| `k3s-airgap-images-amd64.tar.zst` (or `arm64`) | The system images k3s needs on its first start, taken from the k3s release and checked against the hash the release publishes |
+| `SEED.json` | A list of the images with their digests, and the SHA-256 and size of each file above |
+
+By default the seed lives in the folder `seed` inside the state folder (`.jdub` in your home folder). `JDUB_SEED_DIR` puts it somewhere else, for example on a drive.
+
+## Steps
+
+1. **On the builder**, build the seed:
+
+   ```
+   ./jdub seed build
+   ```
+
+   It pulls each image, records its digest in the lock the first time, saves the archive, downloads the k3s system images and compares their hash with the one the release publishes. A later build pulls by digest, so a tag that was moved is refused instead of used. A download whose hash is wrong is removed.
+
+2. **Carry the folder** the last line named (`the seed is in ...`) to the computer with no connection: a drive, a share, anything.
+
+3. **On the offline computer**, load it:
+
+   ```
+   ./jdub seed load FOLDER
+   ```
+
+   Every file is checked against `SEED.json` first. One changed byte and nothing is loaded. Then the images are loaded into the container runtime and the system images are kept where `up` looks for them.
+
+4. Check it, and make the cluster:
+
+   ```
+   ./jdub seed status
+   ./jdub up
+   ```
+
+   When something is missing, `up` stops before it makes anything and says what is missing and which of the two commands fixes it.
+
+A computer that has a connection does steps 1 and 3 in one go: `seed build` also leaves the seed where `up` looks for it.
+
+## Proving that nothing needed the internet
+
+- `./jdub up --isolated` puts the cluster on a network that has no way out. No port can then be published on your computer, so no kubeconfig is written, and `./jdub kubectl get nodes` is how you look at it.
+- `./jdub accept` does the same for a whole run, and then tries to reach an address on the internet from inside a node (`JDUB_PROBE_URL`). The check passes only when that fails. If the image has no `wget`, the check says SKIP and does not claim a pass.
+- `./jdub lint` fails when any file other than the seed builder imports a network module, and when an image in the lock has no fixed tag. That guards the promise for every later change.
+
+## What this does not cover yet
+
+- The container runtime and Python themselves must already be installed. JDUB does not install them.
+- Later milestones add more to the seed (the deployment pipeline, the gateway, the Core apps). Each arrives with its own entry in the lock and in the seed, and with its own check here.
+- On a network with no way out, whether k3s starts at all without a default route has not been tried on a real machine. It is one of the things `./jdub accept` is there to find out. If `./jdub up` works and `./jdub up --isolated` does not, say so with the report.
+
+## If it does not work
+
+`the download of ... failed` means `seed build` was run on a computer with no connection: build the seed elsewhere and carry it. `... does not match its hash: the copy is damaged, so nothing was loaded` means the folder changed on the way: copy it again. [Troubleshooting](TROUBLESHOOTING.md) has the rest.

@@ -1,0 +1,8 @@
+# A workspace (draft: milestone M6 reads it).
+schemaVersion: 1
+kind: workspace
+owner: {username: ada, email: ada@example.org}
+image: sam-workspace:1.0
+quota: {cpu: '2', memory: 4Gi, disk: 20Gi}
+idleTimeout: 2h
+retention: 30d

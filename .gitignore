@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# What JDUB and its checks write on this machine, never committed
+ci-out/
+.jdub/
+seed-out/
+*.tar
+*.tar.zst

@@ -1,0 +1,835 @@
+"""The life of a cluster: up, down, destroy and kubectl, as written against the nodes contract, on the fake runtime."""
+import contextlib
+import io
+import json
+import unittest
+
+from tests import support
+from jdub import JdubError, cluster, lifecycle
+from jdub.runtime_fake import FakeRuntime
+
+GIB = 1024 ** 3
+OPS = ["jdub-a-registry", "jdub-a-garage", "jdub-a-dns"]
+
+
+class Dying(FakeRuntime):
+    """A runtime on which the DNS container starts and then stops, as one with a bad configuration would."""
+
+    def start(self, name):
+        """Start the container, and stop the DNS one again at once.
+
+        Inputs:
+            name: the container.
+        Returns:
+            Nothing.
+        Calls:
+            self.move - Change the state of a container.
+        """
+        super().start(name)
+        if name.endswith("-dns"):
+            self.move(name, "exited")
+
+
+class Base(unittest.TestCase):
+    """A lab, a runtime and a context for each test."""
+
+    def setUp(self):
+        """Make the lab.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            support.Lab - One test's world: a temporary folder holding a copy of the repository files the test needs, and settings that point inside it.
+            self.addCleanup
+        """
+        self.lab = support.Lab()
+        self.addCleanup(self.lab.close)
+
+    def make(self, wanted="A1", name="", **runtime):
+        """Make a runtime and a context.
+
+        Inputs:
+            wanted: the variant.
+            name: another cluster name.
+            runtime: FakeRuntime arguments.
+        Returns:
+            Nothing: self.rt, self.ctx, self.lines and self.clock are set.
+        Calls:
+            self.lab.runtime - Make a fake runtime that holds the images and the k3s system images, as after a seed build.
+            self.lab.context - Bring a context together, with a clock that does not wait and a list that keeps the lines shown.
+        """
+        self.rt = self.lab.runtime(**runtime)
+        self.ctx, self.lines, self.clock = self.lab.context(self.rt, wanted, name)
+
+    def again(self, wanted="", name=""):
+        """Make a new context on the same runtime, as the next run of jdub would.
+
+        Inputs:
+            wanted: the variant, empty for the recorded one.
+            name: another cluster name.
+        Returns:
+            Nothing.
+        Calls:
+            lifecycle.build_context
+        """
+        self.lines = []
+        self.ctx = lifecycle.build_context(self.lab.cfg, self.rt, wanted, name, self.lines.append, self.clock.sleep, self.clock)
+
+    def kube(self, *words):
+        """Run kubectl through the context and give what it printed.
+
+        Inputs:
+            words: what follows kubectl.
+        Returns:
+            (exit code, standard output, standard error).
+        Calls:
+            io.StringIO
+            contextlib.redirect_stdout
+            contextlib.redirect_stderr
+            lifecycle.kubectl
+        """
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = lifecycle.kubectl(self.ctx, words)
+        return code, out.getvalue(), err.getvalue()
+
+    def names(self):
+        """List the containers of the runtime in the order they were made.
+
+        Inputs:
+            None.
+        Returns:
+            Their names.
+        Calls:
+            None.
+        """
+        return list(self.rt.state["containers"])
+
+
+class UpTests(Base):
+    """Making a cluster."""
+
+    def test_one_node_from_nothing(self):
+        """The ops host starts first, then the node; the kubeconfig and the record are written.
+
+        The lines say what is happening.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+            self.assertIn
+            json.loads - parses JSON text
+            lifecycle.record_path
+            self.assertTrue
+            cluster.secrets_file
+            self.rt.containers
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), OPS + ["jdub-a-node-1"])
+        self.assertEqual(self.lines[:4], ["profile: A1: one node (logical), k3s in containers",
+                                          "container runtime: fake 0.0, cgroup v2, 8.0 GB for containers, 4 processors",
+                                          "starting the ops host: registry, object-store, dns", "starting jdub-a-node-1"])
+        self.assertEqual(self.lines[-3:], ["waiting for the cluster: 1 of 1 node(s) ready", f"kubeconfig: {self.ctx.kubeconfig_path()}", "cluster ready"])
+        self.assertIn("server: https://127.0.0.1:6443", self.ctx.kubeconfig_path().read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(lifecycle.record_path(self.lab.cfg, "jdub-a").read_text(encoding="utf-8")), {"profile": "A", "variant": "A1", "nodes": 1})
+        self.assertTrue(cluster.secrets_file(self.lab.cfg, "jdub-a").is_file())
+        self.assertEqual([c["State"]["Running"] for c in self.rt.containers({"io.jdub.cluster": "jdub-a"})], [True] * 4)
+
+    def test_three_nodes_start_one_after_the_other(self):
+        """The first node is waited for alone, because the others join it; then two start together.
+
+        All three are then waited for.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+        """
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), OPS + ["jdub-a-node-1", "jdub-a-node-2", "jdub-a-node-3"])
+        wanted = ["starting jdub-a-node-1", "waiting for the cluster: 1 of 1 node(s) ready", "starting jdub-a-node-2, jdub-a-node-3",
+                  "waiting for the cluster: 3 of 3 node(s) ready"]
+        self.assertEqual([l for l in self.lines if l.startswith(("starting jdub", "waiting"))], wanted)
+        self.assertEqual(self.lines[0], "profile: A3: three nodes (logical), k3s in containers")
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_up_twice_changes_nothing(self):
+        """The second run finds everything there: the same containers and the same keys.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            cluster.secrets
+            self.names - List the containers of the runtime in the order they were made.
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        keys, made = cluster.secrets(self.lab.cfg, "jdub-a"), self.names()
+        self.again("A1")
+        lifecycle.up(self.ctx)
+        self.assertEqual((self.names(), cluster.secrets(self.lab.cfg, "jdub-a")), (made, keys))
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_up_starts_what_down_stopped(self):
+        """After down, up starts the same containers again; no new ones are made.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.names - List the containers of the runtime in the order they were made.
+            lifecycle.down
+            self.assertEqual
+            self.rt.containers
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        made = self.names()
+        lifecycle.down(self.ctx)
+        self.assertEqual([c["State"]["Running"] for c in self.rt.containers({"io.jdub.cluster": "jdub-a"})], [False] * 4)
+        self.again()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), made)
+        self.assertEqual([c["State"]["Running"] for c in self.rt.containers({"io.jdub.cluster": "jdub-a"})], [True] * 4)
+
+    def test_data_survives_down_and_up(self):
+        """What was written in the cluster is there after a stop and a start.
+
+        The node's data is on a volume.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.kube
+            lifecycle.down
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.kube("create", "configmap", "mine")[0], 0)
+        lifecycle.down(self.ctx)
+        self.again()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.kube("get", "configmap", "mine", "-o", "name"), (0, "configmap/mine\n", ""))
+
+    def test_a_second_cluster_by_name(self):
+        """--name gives a cluster of its own: other names, its own record and keys, the first one untouched.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            self.assertTrue
+            lifecycle.record_path
+            self.assertFalse
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+        """
+        self.make(name="other")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), ["other-registry", "other-garage", "other-dns", "other-node-1"])
+        self.assertTrue(lifecycle.record_path(self.lab.cfg, "other").is_file())
+        self.assertFalse(lifecycle.record_path(self.lab.cfg, "jdub-a").exists())
+        self.assertEqual(self.ctx.kubeconfig_path().parent.name, "other")
+
+
+class RefusalTests(Base):
+    """Things `up` will not do."""
+
+    def test_nothing_is_made_without_the_seed(self):
+        """A machine with no images gets the error that names the next command, and nothing is made.
+
+        Nothing is created, recorded or kept.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            lifecycle.recorded
+            self.assertFalse
+            cluster.secrets_file
+        """
+        self.make(seeded=False)
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        self.assertIn("jdub seed build", str(caught.exception))
+        self.assertEqual((self.names(), self.rt.state["networks"], self.rt.state["volumes"]), ([], {}, {}))
+        self.assertEqual(lifecycle.recorded(self.lab.cfg, "jdub-a"), "")
+        self.assertFalse(cluster.secrets_file(self.lab.cfg, "jdub-a").exists())
+
+    def test_another_shape_is_refused_while_the_cluster_exists(self):
+        """A cluster of one is not turned into a cluster of three by accident, running or stopped.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            lifecycle.down
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertRaises
+            self.assertIn
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        for step in (lambda: None, lambda: lifecycle.down(self.ctx)):
+            step()
+            self.again("A3")
+            with self.assertRaises(JdubError) as caught:
+                lifecycle.up(self.ctx)
+            self.assertIn("jdub destroy --purge", str(caught.exception))
+
+    def test_another_shape_is_refused_while_the_data_exists(self):
+        """Another shape is still refused after destroy, because destroy keeps the data.
+
+        The cluster is gone but its data is not, so the same refusal holds.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            lifecycle.destroy
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertRaises
+            self.assertIn
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        lifecycle.destroy(self.ctx)
+        self.again("A3")
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        self.assertIn("the cluster jdub-a was made as A1 and keeps its data: run 'jdub destroy --purge' first to make it A3", str(caught.exception))
+
+    def test_another_shape_after_purge(self):
+        """purge removes the data and the record, and then the new shape is made.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            lifecycle.destroy
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+            lifecycle.recorded
+            self.names - List the containers of the runtime in the order they were made.
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        lifecycle.destroy(self.ctx, purge=True)
+        self.again("A3")
+        lifecycle.up(self.ctx)
+        self.assertEqual(lifecycle.recorded(self.lab.cfg, "jdub-a"), "A3")
+        self.assertEqual(len([n for n in self.names() if "node" in n]), 3)
+
+    def test_the_recorded_variant_is_used_when_none_is_named(self):
+        """down, status, kubectl and the rest need no --profile, because the cluster remembers its variant.
+
+        A named variant wins.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+        """
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        self.again()
+        self.assertEqual(self.ctx.profile.variant, "A3")
+        self.again("A1")
+        self.assertEqual(self.ctx.profile.variant, "A1")
+        self.lab.cfg.values["JDUB_PROFILE"] = "A"
+        self.again(name="no-record")
+        self.assertEqual(self.ctx.profile.variant, "A1")
+
+    def test_a_cluster_that_never_gets_ready(self):
+        """After JDUB_UP_WAIT seconds the error says so and shows the node's last lines.
+
+        The cluster is left standing for 'jdub status'.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+            self.rt.containers
+            self.assertFalse
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+        """
+        self.make(never_ready=True)
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        self.assertIn("was not ready after 30 seconds", str(caught.exception))
+        self.assertIn("(fake log of jdub-a-node-1)", str(caught.exception))
+        self.assertEqual([c["State"]["Running"] for c in self.rt.containers({"io.jdub.cluster": "jdub-a"})], [True] * 4)
+        self.assertFalse(self.ctx.kubeconfig_path().exists())
+
+    def test_a_failure_in_the_middle_can_be_repeated(self):
+        """When the node cannot be made the ops host stays, and a second up finishes what is left.
+
+        Once the fault is gone, up does not repeat the rest.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            self.rt.fail.clear
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+        """
+        self.make(fail=["create:jdub-a-node-1"])
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        self.assertIn("injected failure for jdub-a-node-1", str(caught.exception))
+        self.assertEqual(self.names(), OPS)
+        self.rt.fail.clear()
+        self.again()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), OPS + ["jdub-a-node-1"])
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+
+class WarningTests(Base):
+    """Things `up` says but does not stop for."""
+
+    def test_a_small_runtime_gets_a_warning_with_the_way_to_change_it(self):
+        """Under JDUB_MIN_MEMORY_MB the line names Docker Desktop's setting and the Windows file.
+
+        Up goes on.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.rt.info
+            lifecycle.up
+            self.assertEqual
+            self.assertIn
+        """
+        self.make()
+        info = self.rt.info()
+        self.rt.info = lambda: dict(info, memory_bytes=2 * GIB)
+        lifecycle.up(self.ctx)
+        warning = [l for l in self.lines if l.startswith("warning")]
+        self.assertEqual(len(warning), 1)
+        self.assertIn("offers 2.0 GB and a cluster is happier with at least 4.0 GB", warning[0])
+        self.assertIn(".wslconfig", warning[0])
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_an_unknown_memory_size_is_not_a_warning(self):
+        """A runtime that does not say how much it has is given the benefit of the doubt.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.rt.info
+            lifecycle.up
+            self.assertFalse
+        """
+        self.make()
+        info = self.rt.info()
+        self.rt.info = lambda: dict(info, memory_bytes=0)
+        lifecycle.up(self.ctx)
+        self.assertFalse([l for l in self.lines if l.startswith("warning")])
+
+    def test_cgroup_v1(self):
+        """It works, and the line says what is tested.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.rt.info
+            lifecycle.up
+            self.assertTrue
+        """
+        self.make()
+        info = self.rt.info()
+        self.rt.info = lambda: dict(info, cgroup="1")
+        lifecycle.up(self.ctx)
+        self.assertTrue([l for l in self.lines if "cgroup v1" in l and l.startswith("warning")])
+
+    def test_an_ops_service_that_stops_is_a_warning_not_a_failure(self):
+        """The cluster does not need the DNS container yet, so up finishes, and says which one stopped.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.lab.runtime - Make a fake runtime that holds the images and the k3s system images, as after a seed build.
+            self.lab.context - Bring a context together, with a clock that does not wait and a list that keeps the lines shown.
+            lifecycle.up
+            self.assertTrue
+            self.assertEqual
+        """
+        self.rt = self.lab.runtime()
+        self.rt.__class__ = Dying
+        self.ctx, self.lines, self.clock = self.lab.context(self.rt)
+        lifecycle.up(self.ctx)
+        self.assertTrue([l for l in self.lines if l.startswith("warning: jdub-a-dns stopped right after it started")])
+        self.assertEqual(self.lines[-1], "cluster ready")
+
+    def test_a_network_with_no_way_out_writes_no_kubeconfig(self):
+        """No port is published on this computer, so there is no kubeconfig, and the line says so.
+
+        jdub kubectl still works.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertTrue
+            self.assertFalse
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+            self.assertEqual
+            self.kube
+            self.rt.inspect
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertTrue([l for l in self.lines if l.startswith("no kubeconfig was written")])
+        self.assertFalse(self.ctx.kubeconfig_path().exists())
+        self.assertEqual(self.kube("get", "nodes")[0], 0)
+        self.assertEqual(self.rt.inspect("jdub-a-node-1")["NetworkSettings"]["Ports"], {})
+
+
+class DownAndDestroyTests(Base):
+    """Stopping and removing."""
+
+    def test_down_keeps_everything(self):
+        """It stops the machines and says how many, and that the data is kept.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.lines.clear
+            lifecycle.down
+            self.assertEqual
+            self.assertTrue
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.lines.clear()
+        lifecycle.down(self.ctx)
+        self.assertEqual(self.lines, ["stopped 4 of 4 machine(s) of jdub-a; their data is kept and 'jdub up' starts them again"])
+        self.assertEqual(len(self.rt.state["volumes"]), 4)
+        self.lines.clear()
+        lifecycle.down(self.ctx)
+        self.assertTrue(self.lines[0].startswith("stopped 0 of 4"))
+
+    def test_down_with_no_cluster(self):
+        """Not an error.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.down
+            self.assertEqual
+        """
+        self.make()
+        lifecycle.down(self.ctx)
+        self.assertEqual(self.lines, ["there is no cluster jdub-a: nothing to stop"])
+
+    def test_destroy_keeps_the_data_and_the_keys(self):
+        """The machines, the network and the kubeconfig go; the volumes and the keys stay.
+
+        So that up brings the same cluster back.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            cluster.secrets
+            self.kube
+            self.lines.clear
+            lifecycle.destroy
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            self.assertFalse
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        keys = cluster.secrets(self.lab.cfg, "jdub-a")
+        self.kube("create", "configmap", "mine")
+        self.lines.clear()
+        lifecycle.destroy(self.ctx)
+        self.assertEqual(self.lines, ["removed 4 thing(s) of jdub-a; its data volumes are kept ('jdub destroy --purge' removes them)"])
+        self.assertEqual((self.names(), self.rt.state["networks"]), ([], {}))
+        self.assertEqual(len(self.rt.state["volumes"]), 4)
+        self.assertFalse(self.ctx.kubeconfig_path().exists())
+        self.assertEqual(cluster.secrets(self.lab.cfg, "jdub-a"), keys)
+        self.again()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.kube("get", "configmap", "mine", "-o", "name")[0], 0)
+
+    def test_purge_removes_everything_it_made(self):
+        """A purge removes containers, volumes (eight things), keys, record and kubeconfig.
+
+        Nothing is left on this computer, and the next cluster starts empty.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.kube
+            self.lines.clear
+            lifecycle.destroy
+            self.assertEqual
+            self.names - List the containers of the runtime in the order they were made.
+            self.assertFalse
+            self.lab.cfg.state_dir - Give the folder where JDUB keeps what a cluster needs between runs.
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.kube("create", "configmap", "mine")
+        self.lines.clear()
+        lifecycle.destroy(self.ctx, purge=True)
+        self.assertEqual(self.lines, ["removed 8 thing(s) of jdub-a; all its data is gone"])
+        self.assertEqual((self.names(), self.rt.state["networks"], self.rt.state["volumes"]), ([], {}, {}))
+        self.assertFalse((self.lab.cfg.state_dir() / "jdub-a").exists())
+        self.again("A1")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.kube("get", "configmap", "mine", "-o", "name")[0], 1)
+
+    def test_destroy_with_no_cluster(self):
+        """Not an error, and it says there is nothing to remove.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.destroy
+            self.assertEqual
+        """
+        self.make()
+        lifecycle.destroy(self.ctx, purge=True)
+        self.assertEqual(self.lines, ["there is no cluster jdub-a: nothing to remove"])
+
+
+class KubectlTests(Base):
+    """kubectl inside the first running server."""
+
+    def test_output_and_exit_code_pass_through(self):
+        """What kubectl prints and its exit code come back as they are.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.kube
+            self.assertEqual
+            self.assertTrue
+            self.assertIn
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        code, out, _ = self.kube("get", "nodes")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("NAME   STATUS"))
+        self.assertIn("jdub-a-node-1   Ready", out)
+        code, out, err = self.kube("get", "nothing")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "fake kubectl: not understood: get nothing\n")
+
+    def test_no_running_server(self):
+        """Before up and after down the error says what to run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.kubectl
+            self.assertEqual
+            lifecycle.up
+            lifecycle.down
+        """
+        self.make()
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.kubectl(self.ctx, ["get", "nodes"])
+        self.assertEqual(str(caught.exception), "no server of jdub-a is running: start it with 'jdub up'")
+        lifecycle.up(self.ctx)
+        lifecycle.down(self.ctx)
+        with self.assertRaises(JdubError):
+            lifecycle.kubectl(self.ctx, ["get", "nodes"])
+
+    def test_it_goes_through_a_server_that_is_up(self):
+        """With the first node stopped, the second answers.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.ctx.nodes.stop
+            self.assertEqual
+            self.kube
+        """
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        self.ctx.nodes.stop("jdub-a", ["jdub-a-node-1"])
+        self.assertEqual(self.kube("get", "nodes")[0], 0)
+
+
+class ContextTests(Base):
+    """Small things the context knows."""
+
+    def test_needed_images_follow_the_profile(self):
+        """k3s, and one image for each ops service the profile lists.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertEqual
+            lifecycle.needed_images
+        """
+        self.make()
+        self.assertEqual(lifecycle.needed_images(self.ctx.profile), ["k3s", "registry", "garage", "coredns"])
+
+    def test_paths_are_in_the_state_folder(self):
+        """The kubeconfig and the record sit under the cluster's own folder.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertEqual
+            self.ctx.kubeconfig_path - Name the file the cluster's kubeconfig is written to.
+            self.lab.cfg.state_dir - Give the folder where JDUB keeps what a cluster needs between runs.
+            lifecycle.record_path
+            lifecycle.recorded
+        """
+        self.make()
+        self.assertEqual(self.ctx.kubeconfig_path(), self.lab.cfg.state_dir() / "jdub-a" / "kubeconfig")
+        self.assertEqual(lifecycle.record_path(self.lab.cfg, "jdub-a"), self.lab.cfg.state_dir() / "jdub-a" / "cluster.json")
+        self.assertEqual(lifecycle.recorded(self.lab.cfg, "jdub-a"), "")
+
+    def test_a_damaged_record_is_no_record(self):
+        """A record that is not JSON is read as none, so a cluster is never lost to a bad file.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.record_path
+            self.assertEqual
+            lifecycle.recorded
+        """
+        self.make()
+        lifecycle.record_path(self.lab.cfg, "jdub-a").parent.mkdir(parents=True)
+        lifecycle.record_path(self.lab.cfg, "jdub-a").write_text("{ not json", encoding="utf-8")
+        self.assertEqual(lifecycle.recorded(self.lab.cfg, "jdub-a"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

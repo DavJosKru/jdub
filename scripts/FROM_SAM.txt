@@ -1,0 +1,6 @@
+# Files copied unchanged from SAM (the SAMARITAN repository), so that JDUB's code follows the same rules as SAM's.
+# The SHA-256 of each copy, as it was when it was taken over. When SAM's own copy moves on, take the new one over on purpose and update this list:
+# tests/test_repo_rules.py fails when a copy here differs from the hash below, so a hand edit of a copy is never silent.
+64b37436b8b0c5643ac0f57de1ac9c288b1d3c4afe726621a24a0087698f942c  scripts/codecheck.py
+b007af0f7b4d800ec2fdac9cc8321f5bcafa79fcdbc64ec66790b1854d190b17  scripts/docscan.py
+f167d6214fa22fde79f78c686970e9614fe5352fc52bf2be10ec15639ff4ea64  scripts/commentscan.py

@@ -1,0 +1,9 @@
+# A complete configuration of Profile A, as a person would keep it (draft: milestone M7 reads it).
+schemaVersion: 1
+kind: jdub
+name: my-laptop
+profile: A
+adapter: container
+domain: jdub.localhost
+settings:
+  JDUB_UP_WAIT: 600

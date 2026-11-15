@@ -1,0 +1,665 @@
+"""A whole container runtime made of a Python dict, with the same methods as runtime.CliRuntime.
+
+It lets every layer above the runtime run in a test, and `JDUB_RUNTIME=fake jdub up` shows the whole flow on a machine with no Docker.
+Its state can live in a JSON file, so separate runs of `jdub` (up, then status, then down) see each other, as they would with a real runtime.
+What it does NOT do is prove anything about Docker, k3s or a kernel: it answers the way those are documented to answer.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from jdub import JdubError
+from jdub.proc import Result
+from jdub.runtime import ContainerSpec
+
+MIB = 1024 * 1024
+USE = {"server": 520, "agent": 260, "registry": 14, "object-store": 38, "dns": 12}      # what a fake container "uses", in MiB
+KUBECONFIG = ("apiVersion: v1\nkind: Config\nclusters:\n- name: default\n  cluster:\n    server: https://127.0.0.1:6443\n    certificate-authority-data: ZmFrZQ==\n"
+              "contexts:\n- name: default\n  context:\n    cluster: default\n    user: default\ncurrent-context: default\nusers:\n- name: default\n  user:\n    token: fake\n")
+
+
+FAKE_AIRGAP = b"fake k3s system images"
+
+
+def fake_download(url: str, dest: Any, emit: Any) -> str:
+    """Stand in for the builder's download: write a small file and give back the archive's hash.
+
+    The file is a sha256 list when the address ends in .txt, else the archive.
+
+    Inputs:
+        url: the address that would be fetched (a sha256sum list ends in .txt).
+        dest: where to write the file.
+        emit: ignored.
+    Returns:
+        The file's SHA-256 as hex.
+    Calls:
+        hashlib.sha256 - hashes bytes with SHA-256
+        re.search - finds a pattern in text
+        open
+    """
+    digest = hashlib.sha256(FAKE_AIRGAP).hexdigest()
+    if url.endswith(".txt"):
+        arch = (re.search(r"sha256sum-(\w+)\.txt", url) or re.search(r"()", url)).group(1)
+        text = f"{digest}  k3s-airgap-images-{arch}.tar.zst\n"
+        with open(dest, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    with open(dest, "wb") as handle:
+        handle.write(FAKE_AIRGAP)
+    return digest
+
+
+class FakeRuntime:
+    """Docker in a dict: networks, volumes, containers and images, with the answers a real k3s node would give."""
+
+    name = "fake"
+
+    def __init__(self, path: str = "", images: Iterable[str] = (), fail: Iterable[str] = (), ready_after: int = 0, never_ready: bool = False) -> None:
+        """Start empty, or from the state file.
+
+        Inputs:
+            path: a JSON file that keeps the state between runs (empty: in memory only).
+            images: images that are "on the machine" from the start.
+            fail: things to break, each "operation" or "operation:name" (create:registry, start, exec, pull, load).
+            ready_after: how many times the nodes are asked about before they say Ready.
+            never_ready: True makes the nodes never become Ready.
+        Returns:
+            Nothing.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.path, self.fail, self.ready_after, self.never_ready = path, set(fail), ready_after, never_ready
+        self.state: Dict[str, Any] = {"networks": {}, "volumes": {}, "containers": {}, "images": sorted(images), "polls": {}, "next_ip": 2}
+        self.calls: List[str] = []
+        self.load()
+
+    def load(self) -> None:
+        """Read the state file, when there is one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            os.path.isfile - checks for a regular file
+            open
+            self.state.update
+            json.load - parses JSON from a file
+        """
+        if self.path and os.path.isfile(self.path):
+            with open(self.path, encoding="utf-8") as handle:
+                self.state.update(json.load(handle))
+
+    def save(self) -> None:
+        """Write the state file, when there is one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            os.makedirs - creates a folder and its parents
+            os.path.dirname
+            os.path.abspath
+            open
+            json.dump - writes JSON to a file
+            os.replace - moves a file over another, atomically
+        """
+        if self.path:
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+            with open(self.path + ".tmp", "w", encoding="utf-8") as handle:
+                json.dump(self.state, handle)
+            os.replace(self.path + ".tmp", self.path)
+
+    def step(self, what: str, name: str = "") -> None:
+        """Note a call and break it when a test asked for that.
+
+        Inputs:
+            what: the operation (create, start, stop, exec, pull, load ...).
+            name: what it is about.
+        Returns:
+            Nothing.
+        Calls:
+            self.load - Read the state file, when there is one.
+            self.calls.append
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+        """
+        self.load()
+        self.calls.append(f"{what} {name}".strip())
+        if what in self.fail or f"{what}:{name}" in self.fail or any(f.startswith(what + ":") and f.split(":", 1)[1] in name for f in self.fail):
+            raise JdubError(f"{self.name} {what} failed: injected failure for {name or what}")
+
+    def info(self) -> Dict[str, Any]:
+        """Describe the fake machine: cgroup v2, 8 GB, 4 processors.
+
+        Inputs:
+            None.
+        Returns:
+            The same dict as CliRuntime.info.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+        """
+        self.step("info")
+        return {"engine": "fake", "version": "0.0", "cgroup": "2", "memory_bytes": 8 * 1024 * MIB, "cpus": 4, "os": "Fake OS", "arch": "x86_64", "rootless": False}
+
+    def network_create(self, name: str, labels: Mapping[str, str], internal: bool = False, subnet: str = "") -> None:
+        """Make a network.
+
+        Inputs:
+            name: its name.
+            labels: its labels.
+            internal: whether it has no way out.
+            subnet: the address range asked for.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("network", name)
+        self.state["networks"][name] = {"labels": dict(labels), "internal": internal, "subnet": subnet}
+        self.save()
+
+    def network_exists(self, name: str) -> bool:
+        """Say whether a network exists.
+
+        Inputs:
+            name: its name.
+        Returns:
+            True when it does.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        return name in self.state["networks"]
+
+    def network_internal(self, name: str) -> bool:
+        """Say whether a network has no way out.
+
+        Inputs:
+            name: its name.
+        Returns:
+            True when it was made internal.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        return bool(self.state["networks"].get(name, {}).get("internal"))
+
+    def network_remove(self, name: str) -> None:
+        """Remove a network.
+
+        Inputs:
+            name: its name.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("network-rm", name)
+        self.state["networks"].pop(name, None)
+        self.save()
+
+    def volume_create(self, name: str, labels: Mapping[str, str]) -> None:
+        """Make a volume.
+
+        Inputs:
+            name: its name.
+            labels: its labels.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("volume", name)
+        self.state["volumes"].setdefault(name, dict(labels))
+        self.save()
+
+    def volume_exists(self, name: str) -> bool:
+        """Say whether a volume exists.
+
+        Inputs:
+            name: its name.
+        Returns:
+            True when it does.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        return name in self.state["volumes"]
+
+    def volumes(self, labels: Mapping[str, str]) -> List[str]:
+        """List the volumes that carry labels.
+
+        Inputs:
+            labels: the labels to match.
+        Returns:
+            The names, sorted.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        return sorted(n for n, mine in self.state["volumes"].items() if all(mine.get(k) == v for k, v in labels.items()))
+
+    def volume_remove(self, name: str) -> None:
+        """Remove a volume.
+
+        Inputs:
+            name: its name.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("volume-rm", name)
+        self.state["volumes"].pop(name, None)
+        self.save()
+
+    def create(self, spec: ContainerSpec) -> None:
+        """Create a container; its image must already be on the machine, as with --pull=never.
+
+        Inputs:
+            spec: what to create.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("create", spec.name)
+        if spec.name in self.state["containers"]:
+            raise JdubError(f"{self.name} create failed: the name {spec.name} is already in use")
+        if spec.image not in self.state["images"]:
+            raise JdubError(f"{self.name} create failed: Unable to find image '{spec.image}' locally")
+        if spec.network not in self.state["networks"]:
+            raise JdubError(f"{self.name} create failed: network {spec.network} not found")
+        for volume, _, _ in spec.volumes:
+            self.state["volumes"].setdefault(volume, {})
+        address = "172.28.0.%d" % self.state["next_ip"]
+        self.state["next_ip"] += 1
+        self.state["containers"][spec.name] = {"image": spec.image, "command": list(spec.command), "env": dict(spec.env), "labels": dict(spec.labels),
+                                               "network": spec.network, "volumes": [list(v) for v in spec.volumes], "ports": [list(p) for p in spec.ports],
+                                               "privileged": spec.privileged, "memory_mb": spec.memory_mb, "state": "created", "files": {}, "ip": address}
+        self.save()
+
+    def move(self, name: str, state: str) -> Dict[str, Any]:
+        """Change the state of a container.
+
+        Inputs:
+            name: its name.
+            state: running or exited.
+        Returns:
+            The container's record.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            self.save - Write the state file, when there is one.
+        """
+        self.step({"running": "start", "exited": "stop"}[state], name)
+        box = self.state["containers"].get(name)
+        if box is None:
+            raise JdubError(f"{self.name} failed: No such container: {name}")
+        box["state"] = state
+        self.save()
+        return box
+
+    def start(self, name: str) -> None:
+        """Start a container.
+
+        Inputs:
+            name: its name.
+        Returns:
+            Nothing.
+        Calls:
+            self.move - Change the state of a container.
+        """
+        self.move(name, "running")
+
+    def stop(self, name: str, seconds: int = 10) -> None:
+        """Stop a container.
+
+        Inputs:
+            name: its name.
+            seconds: how long a real runtime would wait.
+        Returns:
+            Nothing.
+        Calls:
+            self.move - Change the state of a container.
+        """
+        self.move(name, "exited")
+
+    def remove(self, name: str) -> None:
+        """Remove a container; its volumes stay.
+
+        Inputs:
+            name: its name.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("rm", name)
+        self.state["containers"].pop(name, None)
+        self.save()
+
+    def peers(self, name: str, role: str) -> List[Dict[str, Any]]:
+        """List the containers of one role in the same cluster as a container.
+
+        Inputs:
+            name: a container.
+            role: the role to list.
+        Returns:
+            Their records, with the name added.
+        Calls:
+            None.
+        """
+        mine = self.state["containers"][name]["labels"].get("io.jdub.cluster")
+        return [dict(box, name=n) for n, box in sorted(self.state["containers"].items())
+                if box["labels"].get("io.jdub.cluster") == mine and box["labels"].get("io.jdub.role") == role]
+
+    def kube(self, name: str, argv: Sequence[str]) -> Result:
+        """Answer a `k3s kubectl` command the way a cluster of k3s containers would.
+
+        Inputs:
+            name: the container the command runs in.
+            argv: the words after kubectl.
+        Returns:
+            The Result.
+        Calls:
+            self.peers - List the containers of one role in the same cluster as a container.
+            Result
+            self.save - Write the state file, when there is one.
+        """
+        servers = self.peers(name, "server")
+        alive = sum(1 for s in servers if s["state"] == "running")
+        if alive < (len(servers) // 2 + 1):
+            return Result(1, "", "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?")
+        cluster = self.state["containers"][name]["labels"].get("io.jdub.cluster", "")
+        words = list(argv)
+        if words[:2] == ["get", "nodes"] and set(words[2:]) <= {"--no-headers"}:
+            self.state["polls"][cluster] = self.state["polls"].get(cluster, 0) + 1
+            self.save()
+            ready = not self.never_ready and self.state["polls"][cluster] > self.ready_after
+            rows = [f"{n['name']}   {'Ready' if n['state'] == 'running' and ready else 'NotReady'}   control-plane,etcd,master   1m   v1.36.6+k3s1"
+                    for n in servers + self.peers(name, "agent")]
+            head = [] if "--no-headers" in words else ["NAME   STATUS   ROLES   AGE   VERSION"]
+            return Result(0, "\n".join(head + rows) + "\n", "")
+        if words[:2] == ["get", "--raw"] and words[-1] == "/readyz":
+            return Result(0, "ok", "")
+        if "coredns" in words:
+            ready = not self.never_ready and self.state["polls"].get(cluster, 0) > self.ready_after
+            return Result(0, "1" if ready else "", "")
+        volume = self.state["volumes"].get(f"{name}-data")
+        if volume is not None and words[:2] == ["create", "configmap"] and len(words) >= 3:
+            volume.setdefault("configmaps", []).append(words[2])
+            self.save()
+            return Result(0, f"configmap/{words[2]} created\n", "")
+        if volume is not None and words[:2] == ["get", "configmap"] and len(words) >= 3:
+            found = words[2] in volume.get("configmaps", [])
+            return Result(0, f"configmap/{words[2]}\n", "") if found else Result(1, "", f'Error from server (NotFound): configmaps "{words[2]}" not found')
+        return Result(1, "", f"fake kubectl: not understood: {' '.join(words)}")
+
+    def lookup(self, box: Dict[str, Any], words: Sequence[str]) -> Result:
+        """Answer busybox's wget and nslookup the way the three kinds of container would.
+
+        Inputs:
+            box: the container's record.
+            words: the command, starting with wget or nslookup.
+        Returns:
+            The Result: wget fails on an isolated network, a registry answers {} and a DNS container answers with the address in its Corefile.
+        Calls:
+            Result
+            base64.b64decode
+            re.search - finds a pattern in text
+        """
+        role = box["labels"].get("io.jdub.role", "")
+        if words[0] == "wget":
+            if role == "registry" and any(w.endswith(":5000/v2/") for w in words):
+                return Result(0, "{}", "")
+            return Result(1, "", "wget: download timed out") if self.state["networks"][box["network"]]["internal"] else Result(0, "", "")
+        servers = [d for d in self.state["containers"].values() if d["ip"] == (words[-1] if len(words) > 2 else "") and d["state"] == "running"]
+        text = base64.b64decode(servers[0]["files"].get("/Corefile", "")).decode("utf-8") if servers else ""
+        found = re.search(r'IN A ([0-9.]+)"', text)
+        if not servers or not found:
+            return Result(1, "", ";; connection timed out; no servers could be reached")
+        return Result(0, f"Server:\t\t{words[-1]}\nAddress:\t{words[-1]}:53\n\nName:\t{words[1]}\nAddress: {found.group(1)}\n", "")
+
+    def exec(self, name: str, argv: Sequence[str], timeout: Optional[float] = 60, stdin: Optional[str] = None) -> Result:
+        """Run a command in a container: echo, cat, and the k3s commands JDUB uses.
+
+        Inputs:
+            name: the container.
+            argv: the command.
+            timeout: ignored.
+            stdin: ignored.
+        Returns:
+            The Result; 127 for a command it does not know.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            Result
+            base64.b64decode
+            self.kube - Answer a `k3s kubectl` command the way a cluster of k3s containers would.
+            self.lookup - Answer busybox's wget and nslookup the way the three kinds of container would.
+        """
+        self.step("exec", name)
+        box = self.state["containers"].get(name)
+        if box is None or box["state"] != "running":
+            return Result(1, "", f"Error response from daemon: container {name} is not running")
+        words = list(argv)
+        if words[:1] == ["echo"]:
+            return Result(0, " ".join(words[1:]) + "\n", "")
+        if words[:1] == ["cat"] and len(words) == 2:
+            if words[1] in box["files"]:
+                return Result(0, base64.b64decode(box["files"][words[1]]).decode("utf-8", "replace"), "")
+            if words[1] == "/etc/rancher/k3s/k3s.yaml":
+                return Result(0, KUBECONFIG, "")
+            return Result(1, "", f"cat: {words[1]}: No such file or directory")
+        if words[:2] == ["k3s", "kubectl"]:
+            return self.kube(name, words[2:])
+        if words[:1] in (["wget"], ["nslookup"]):
+            return self.lookup(box, words)
+        return Result(127, "", f"{words[0] if words else ''}: not found")
+
+    def copy_in(self, name: str, dest: str, data: bytes = b"", source: str = "", mode: int = 0o644) -> None:
+        """Put a file into a container.
+
+        Inputs:
+            name: the container.
+            dest: the path inside.
+            data: the contents, when source is empty.
+            source: a file to read instead.
+            mode: ignored.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            open
+            base64.b64encode
+            self.save - Write the state file, when there is one.
+        """
+        self.step("copy", name)
+        if name not in self.state["containers"]:
+            raise JdubError(f"{self.name} cp failed: No such container: {name}")
+        if source:
+            with open(source, "rb") as handle:
+                data = handle.read()
+        self.state["containers"][name]["files"][dest] = base64.b64encode(data).decode("ascii")
+        self.save()
+
+    def inspect(self, name: str) -> Optional[Dict[str, Any]]:
+        """Describe a container the way docker inspect does, for the fields JDUB reads.
+
+        Inputs:
+            name: the container.
+        Returns:
+            The record, or None.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        box = self.state["containers"].get(name)
+        if box is None:
+            return None
+        ports = {f"{inside}/tcp": [{"HostIp": host, "HostPort": str(port)}] for host, port, inside in box["ports"]} if box["state"] == "running" else {}
+        return {"Name": name, "Config": {"Labels": dict(box["labels"]), "Image": box["image"]},
+                "State": {"Status": box["state"], "Running": box["state"] == "running"},
+                "NetworkSettings": {"Networks": {box["network"]: {"IPAddress": box["ip"] if box["state"] == "running" else ""}}, "Ports": ports},
+                "Mounts": [{"Type": "volume", "Name": v, "Destination": path} for v, path, _ in box["volumes"]]}
+
+    def containers(self, labels: Mapping[str, str]) -> List[Dict[str, Any]]:
+        """List the containers that carry labels.
+
+        Inputs:
+            labels: the labels to match.
+        Returns:
+            Their records, sorted by name.
+        Calls:
+            self.load - Read the state file, when there is one.
+            self.inspect - Describe a container the way docker inspect does, for the fields JDUB reads.
+        """
+        self.load()
+        names = [n for n, b in sorted(self.state["containers"].items()) if all(b["labels"].get(k) == v for k, v in labels.items())]
+        return [self.inspect(n) for n in names]
+
+    def image_exists(self, ref: str) -> bool:
+        """Say whether an image is on the machine.
+
+        Inputs:
+            ref: the image.
+        Returns:
+            True when it is.
+        Calls:
+            self.load - Read the state file, when there is one.
+        """
+        self.load()
+        return ref in self.state["images"]
+
+    def image_digest(self, ref: str) -> str:
+        """Give a made-up digest that depends only on the name.
+
+        Inputs:
+            ref: the image.
+        Returns:
+            sha256: and 64 hex digits.
+        Calls:
+            hashlib.sha256 - hashes bytes with SHA-256
+        """
+        return "sha256:" + hashlib.sha256(ref.encode("utf-8")).hexdigest()
+
+    def image_pull(self, ref: str) -> None:
+        """Pretend to pull an image.
+
+        Inputs:
+            ref: the image.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("pull", ref)
+        self.state["images"] = sorted(set(self.state["images"]) | {ref.split("@", 1)[0]})
+        self.save()
+
+    def image_tag(self, ref: str, tag: str) -> None:
+        """Pretend to give an image another name.
+
+        Inputs:
+            ref: the image.
+            tag: the new name.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("tag", tag)
+        self.state["images"] = sorted(set(self.state["images"]) | {tag})
+        self.save()
+
+    def image_save(self, refs: Sequence[str], path: str) -> None:
+        """Write a small JSON file that stands for an image archive.
+
+        Inputs:
+            refs: the images.
+            path: the file.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            open
+            json.dump - writes JSON to a file
+        """
+        self.step("save", path)
+        missing = [r for r in refs if r not in self.state["images"]]
+        if missing:
+            raise JdubError(f"{self.name} save failed: No such image: {missing[0]}")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"fake_images": list(refs)}, handle)
+
+    def image_load(self, path: str) -> None:
+        """Read the file image_save wrote and add its images.
+
+        Inputs:
+            path: the file.
+        Returns:
+            Nothing.
+        Calls:
+            self.step - Note a call and break it when a test asked for that.
+            open
+            json.load - parses JSON from a file
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+            self.save - Write the state file, when there is one.
+        """
+        self.step("load", path)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                refs = json.load(handle)["fake_images"]
+        except (OSError, ValueError, KeyError):
+            raise JdubError(f"{self.name} load failed: {path} is not an image archive") from None
+        self.state["images"] = sorted(set(self.state["images"]) | set(refs))
+        self.save()
+
+    def stats(self, names: Sequence[str]) -> List[Dict[str, Any]]:
+        """Give the made-up use of running containers: more for a server than for a registry.
+
+        Inputs:
+            names: the containers.
+        Returns:
+            One dict each: name, memory_bytes, cpu_percent.
+        Calls:
+            self.load - Read the state file, when there is one.
+            USE.get
+        """
+        self.load()
+        rows = []
+        for name in names:
+            box = self.state["containers"].get(name)
+            if box is not None and box["state"] == "running":
+                rows.append({"name": name, "memory_bytes": USE.get(box["labels"].get("io.jdub.role", ""), 50) * MIB, "cpu_percent": 1.5})
+        return rows
+
+    def logs(self, name: str, tail: int = 20) -> str:
+        """Give a line that says the container is fake.
+
+        Inputs:
+            name: the container.
+            tail: ignored.
+        Returns:
+            The text.
+        Calls:
+            None.
+        """
+        return f"(fake log of {name})"

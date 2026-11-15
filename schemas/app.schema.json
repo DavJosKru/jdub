@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JDUB app descriptor (draft)",
+  "description": "Draft for milestone M5. An app is ABLE (App Bundle, Lifecycle and Evidence) when this file is valid and its tests exist. The smoke and restore tests are required, so an app cannot ship without them.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "kind",
+    "name",
+    "tests"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "app"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,40}$"
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "hostnames": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+$"
+      }
+    },
+    "dependencies": {
+      "type": "object"
+    },
+    "storage": {
+      "type": "object"
+    },
+    "resources": {
+      "type": "object"
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "retention": {
+          "type": "string",
+          "pattern": "^[0-9]+[dhw]$"
+        }
+      }
+    },
+    "upgrade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {
+          "enum": [
+            "rolling",
+            "blue-green",
+            "recreate"
+          ]
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "required": [
+        "smoke",
+        "restore"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "smoke": {
+          "type": "string"
+        },
+        "restore": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

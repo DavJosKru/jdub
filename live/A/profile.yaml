@@ -1,0 +1,19 @@
+# Profile A: a cluster on one computer, made of containers. The two variants differ only in how many nodes they have.
+schemaVersion: 1
+kind: profile
+name: jdub-a                 # the cluster's name: it begins the name of every container, network and volume JDUB makes
+description: A Kubernetes cluster on a laptop, with no internet needed once the seed is on it.
+domain: jdub.localhost       # the cluster's own domain; its DNS answers every name under it
+distribution: k3s            # what turns the nodes into a cluster
+substrate: container         # what a node is made of: a container (CaiN)
+default: A1                  # the variant that 'jdub up --profile A' makes
+nodeMemoryMb: 0              # a memory limit for each node in MB; 0 means none (k3s needs about 500 MB)
+ops:
+  services: [registry, garage, dns]
+variants:
+  A1:
+    label: one node (logical)
+    nodes: 1
+  A3:
+    label: three nodes (logical)
+    nodes: 3

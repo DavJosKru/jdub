@@ -1,0 +1,50 @@
+# Which jobs of the shared pipeline JDUB uses. The jobs themselves are SAM's: JDUB's pipeline is the same file, pinned (pipelines/shared/PINNED).
+# Every job of the shared file must be listed here, with use: true, or use: false and the reason, so that a job SAM adds is never missed.
+# The job scripts (SAM's ci folder) are vendored with milestone M2, when the definition schema is agreed; until then this file is the contract.
+schemaVersion: 1
+shared: pipelines/shared/pipeline.env
+tools: pipelines/shared/ci-tools.lock
+jobs:
+  definition: {use: true, stage: .pre}
+  hadolint: {use: true, stage: compliance-check}
+  retry-rules: {use: true, stage: compliance-check}
+  code-rules: {use: true, stage: compliance-check}
+  commit-messages: {use: true, stage: compliance-check}
+  find-unauthorized: {use: true, stage: compliance-check}
+  yamllint: {use: true, stage: compliance-check}
+  kube-linter: {use: true, stage: compliance-check}
+  kubeconform: {use: true, stage: compliance-check}
+  conftest: {use: true, stage: compliance-check}
+  checkov: {use: true, stage: compliance-check}
+  sbom-source: {use: true, stage: compliance-check}
+  pinned-urls: {use: true, stage: compliance-check}
+  build-image: {use: true, stage: build}
+  tests: {use: true, stage: unit-test}
+  shell-syntax: {use: true, stage: unit-test}
+  shellcheck: {use: true, stage: unit-test}
+  ruff: {use: true, stage: unit-test}
+  gitleaks: {use: true, stage: sca}
+  semgrep: {use: true, stage: sca}
+  bandit: {use: true, stage: sca}
+  opengrep: {use: true, stage: sca}
+  trufflehog: {use: true, stage: sca}
+  grype-source: {use: true, stage: sca}
+  osv-scanner: {use: true, stage: sca}
+  image-secrets: {use: true, stage: scan-image}
+  grype: {use: true, stage: scan-image}
+  oscap: {use: true, stage: scan-image}
+  neuvector: {use: true, stage: scan-image}
+  sbom: {use: true, stage: scan-image}
+  image-unauthorized: {use: true, stage: scan-image}
+  image-hardening: {use: true, stage: scan-image}
+  clamav-scan: {use: true, stage: scan-image}
+  e2e-sam: {use: false, stage: e2e, reason: "it tests SAM's own terminal; JDUB's end-to-end test is the acceptance run (jdub accept) until milestone M2 agrees one"}
+  e2e-real: {use: true, stage: e2e}
+  zap: {use: true, stage: e2e}
+  nuclei: {use: true, stage: e2e}
+  gate: {use: true, stage: gate}
+  fix: {use: true, stage: fix}
+  issues: {use: true, stage: fix}
+  evidence: {use: true, stage: evidence}
+  publish: {use: true, stage: release}
+  verify: {use: true, stage: release}

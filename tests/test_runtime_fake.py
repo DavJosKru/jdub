@@ -1,0 +1,403 @@
+"""The fake runtime: it has to answer the way the real one is documented to, because every other test stands on it."""
+import os
+import tempfile
+import unittest
+
+from tests import support  # noqa: F401  (puts src on the path)
+from jdub import JdubError
+from jdub.runtime import ContainerSpec
+from jdub.runtime_fake import FakeRuntime
+
+LABELS = {"io.jdub.cluster": "k", "io.jdub.managed": "true"}
+
+
+def make(rt, name, role="server", volumes=(), ports=(), network="n", files=None):
+    """Create a container of a role on a network, and put files into it.
+
+    Inputs:
+        rt: the fake runtime.
+        name: the container.
+        role: its io.jdub.role label.
+        volumes: (volume, path, read only) triples.
+        ports: (host address, host port, container port) triples.
+        network: the network (made when missing).
+        files: path to bytes, put in after creation.
+    Returns:
+        Nothing.
+    Calls:
+        ContainerSpec
+    """
+    if not rt.network_exists(network):
+        rt.network_create(network, LABELS)
+    rt.create(ContainerSpec(name=name, image="img", network=network, labels=dict(LABELS, **{"io.jdub.role": role}), volumes=tuple(volumes), ports=tuple(ports)))
+    for path, data in (files or {}).items():
+        rt.copy_in(name, path, data)
+
+
+class BasicsTests(unittest.TestCase):
+    """Creating, starting and removing."""
+
+    def test_create_needs_the_image_and_the_network(self):
+        """As with --pull=never: a missing image is an error, and so is a missing network.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.assertRaises
+            ContainerSpec
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"])
+        with self.assertRaises(JdubError) as caught:
+            rt.create(ContainerSpec(name="a", image="img", network="nope"))
+        self.assertIn("network nope not found", str(caught.exception))
+        rt.network_create("n", LABELS)
+        with self.assertRaises(JdubError) as caught:
+            rt.create(ContainerSpec(name="a", image="other", network="n"))
+        self.assertIn("Unable to find image 'other' locally", str(caught.exception))
+
+    def test_states(self):
+        """created, running, exited (as Docker says it), and gone.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertFalse
+            self.assertTrue
+            self.assertEqual
+            self.assertIsNone
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "a")
+        self.assertFalse(rt.inspect("a")["State"]["Running"])
+        rt.start("a")
+        self.assertTrue(rt.inspect("a")["State"]["Running"])
+        rt.stop("a")
+        self.assertEqual(rt.inspect("a")["State"]["Status"], "exited")
+        rt.remove("a")
+        self.assertIsNone(rt.inspect("a"))
+
+    def test_duplicate_name(self):
+        """A name can be used once.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertRaises
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "a")
+        with self.assertRaises(JdubError):
+            make(rt, "a")
+
+    def test_exec_and_files(self):
+        """echo and cat work in a running container, and cat reads what was put there.
+
+        A stopped container runs nothing.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertNotEqual
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "a", files={"/etc/x": b"hello"})
+        self.assertNotEqual(rt.exec("a", ["echo", "hi"]).code, 0)
+        rt.start("a")
+        self.assertEqual(rt.exec("a", ["echo", "hi"]).out, "hi\n")
+        self.assertEqual(rt.exec("a", ["cat", "/etc/x"]).out, "hello")
+        self.assertEqual(rt.exec("a", ["cat", "/nope"]).code, 1)
+        self.assertEqual(rt.exec("a", ["unknown"]).code, 127)
+
+    def test_containers_by_label_and_ports(self):
+        """Listing by label sorts by name, and ports show only while running.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "b", ports=[("127.0.0.1", 6443, 6443)])
+        make(rt, "a")
+        self.assertEqual([c["Name"] for c in rt.containers({"io.jdub.cluster": "k"})], ["a", "b"])
+        self.assertEqual(rt.inspect("b")["NetworkSettings"]["Ports"], {})
+        rt.start("b")
+        self.assertEqual(rt.inspect("b")["NetworkSettings"]["Ports"]["6443/tcp"][0]["HostPort"], "6443")
+
+    def test_stats_only_for_running_containers(self):
+        """A stopped container uses no memory.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "a", role="registry")
+        make(rt, "b", role="server")
+        rt.start("b")
+        self.assertEqual([r["name"] for r in rt.stats(["a", "b"])], ["b"])
+
+    def test_images_save_and_load(self):
+        """A saved archive brings the same images to another machine.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            tempfile.TemporaryDirectory - makes a self-cleaning temporary folder
+            os.path.join - joins path parts
+            FakeRuntime
+            self.assertFalse
+            self.assertTrue
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "images.tar")
+            FakeRuntime(images=["a:1", "b:2"]).image_save(["a:1", "b:2"], path)
+            there = FakeRuntime()
+            self.assertFalse(there.image_exists("a:1"))
+            there.image_load(path)
+            self.assertTrue(there.image_exists("a:1") and there.image_exists("b:2"))
+
+
+class ClusterAnswerTests(unittest.TestCase):
+    """What a cluster of k3s containers answers to kubectl."""
+
+    def nodes(self, rt, count):
+        """Make and start count servers of one cluster.
+
+        Inputs:
+            rt: the fake runtime.
+            count: how many.
+        Returns:
+            Their names.
+        Calls:
+            make - Create a container of a role on a network, and put files into it.
+        """
+        names = [f"s{i}" for i in range(1, count + 1)]
+        for name in names:
+            make(rt, name, volumes=[(f"{name}-data", "/var/lib/rancher/k3s", False)])
+            rt.start(name)
+        return names
+
+    def test_nodes_become_ready_after_some_looks(self):
+        """With ready_after=2 the third look shows Ready.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.nodes - Make and start count servers of one cluster.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"], ready_after=2)
+        self.nodes(rt, 1)
+        looks = [rt.exec("s1", ["k3s", "kubectl", "get", "nodes", "--no-headers"]).out.split()[1] for _ in range(4)]
+        self.assertEqual(looks, ["NotReady", "NotReady", "Ready", "Ready"])
+
+    def test_never_ready(self):
+        """never_ready keeps them NotReady and the DNS down.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.nodes - Make and start count servers of one cluster.
+            self.assertIn
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"], never_ready=True)
+        self.nodes(rt, 1)
+        self.assertIn("NotReady", rt.exec("s1", ["k3s", "kubectl", "get", "nodes", "--no-headers"]).out)
+        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "-n", "kube-system", "get", "deploy", "coredns", "-o", "jsonpath={.status.readyReplicas}"]).out, "")
+
+    def test_three_servers_need_two(self):
+        """The API answers while two of three run, and not with one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.nodes - Make and start count servers of one cluster.
+            self.assertEqual
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"])
+        self.nodes(rt, 3)
+        get = ["k3s", "kubectl", "get", "--raw", "/readyz"]
+        self.assertEqual(rt.exec("s2", get).out, "ok")
+        rt.stop("s1")
+        self.assertEqual(rt.exec("s2", get).out, "ok")
+        rt.stop("s3")
+        self.assertIn("refused", rt.exec("s2", get).err)
+
+    def test_configmap_lives_in_the_volume(self):
+        """What is written survives a stop and a start, and is gone when the volume is removed and made again.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.nodes - Make and start count servers of one cluster.
+            self.assertEqual
+            make - Create a container of a role on a network, and put files into it.
+        """
+        rt = FakeRuntime(images=["img"])
+        self.nodes(rt, 1)
+        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "create", "configmap", "m"]).code, 0)
+        rt.stop("s1")
+        rt.start("s1")
+        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "get", "configmap", "m", "-o", "name"]).out, "configmap/m\n")
+        rt.remove("s1")
+        rt.volume_remove("s1-data")
+        make(rt, "s1", volumes=[("s1-data", "/var/lib/rancher/k3s", False)])
+        rt.start("s1")
+        self.assertEqual(rt.exec("s1", ["k3s", "kubectl", "get", "configmap", "m", "-o", "name"]).code, 1)
+
+
+class NetworkAnswerTests(unittest.TestCase):
+    """wget and nslookup, as the acceptance run uses them."""
+
+    def test_wget_fails_on_an_isolated_network_only(self):
+        """The probe reaches out from an ordinary network and cannot from an internal one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        for name, internal in (("open", False), ("shut", True)):
+            rt.network_create(f"{name}-net", LABELS, internal=internal)
+            make(rt, name, network=f"{name}-net")
+            rt.start(name)
+        self.assertEqual(rt.exec("open", ["wget", "-q", "-O-", "http://x/"]).code, 0)
+        self.assertEqual(rt.exec("shut", ["wget", "-q", "-O-", "http://x/"]).code, 1)
+
+    def test_registry_answers_its_api(self):
+        """A registry container answers /v2/ with {}.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "r", role="registry")
+        rt.start("r")
+        self.assertEqual(rt.exec("r", ["wget", "-q", "-O-", "http://127.0.0.1:5000/v2/"]).out, "{}")
+
+    def test_dns_answers_with_the_address_in_its_corefile(self):
+        """nslookup against the DNS container returns what its Corefile says.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertEqual
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "d", role="dns", files={"/Corefile": b'template IN A x {\n answer "{{ .Name }} 60 IN A 10.9.8.7"\n}'})
+        make(rt, "s")
+        rt.start("d")
+        rt.start("s")
+        address = rt.inspect("d")["NetworkSettings"]["Networks"]["n"]["IPAddress"]
+        said = rt.exec("s", ["nslookup", "check.jdub.localhost", address])
+        self.assertEqual(said.code, 0)
+        self.assertIn("10.9.8.7", said.out.split("Name:")[1])
+        self.assertEqual(rt.exec("s", ["nslookup", "check.jdub.localhost", "172.0.0.99"]).code, 1)
+
+
+class InjectionTests(unittest.TestCase):
+    """Breaking things on purpose, and keeping state between runs."""
+
+    def test_failure_by_operation_and_name(self):
+        """create:NAME breaks that container only; a bare operation breaks every one.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            self.assertRaises
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"], fail=["create:bad"])
+        rt.network_create("n", LABELS)
+        make(rt, "good")
+        with self.assertRaises(JdubError) as caught:
+            make(rt, "bad")
+        self.assertIn("injected failure for bad", str(caught.exception))
+        with self.assertRaises(JdubError):
+            FakeRuntime(images=["img"], fail=["start"]).start("x")
+
+    def test_state_file_is_shared_between_runs(self):
+        """Two instances on one file see the same containers, as two runs of jdub see the same Docker.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            tempfile.TemporaryDirectory - makes a self-cleaning temporary folder
+            os.path.join - joins path parts
+            make - Create a container of a role on a network, and put files into it.
+            FakeRuntime
+            self.assertEqual
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "s.json")
+            make(FakeRuntime(path, images=["img"]), "a")
+            self.assertEqual(FakeRuntime(path).inspect("a")["Name"], "a")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "images": {
+    "k3s": {
+      "repo": "docker.io/rancher/k3s",
+      "tag": "v1.36.6-k3s1",
+      "digest": ""
+    },
+    "registry": {
+      "repo": "docker.io/library/registry",
+      "tag": "2.8.3",
+      "digest": ""
+    },
+    "garage": {
+      "repo": "docker.io/dxflrs/garage",
+      "tag": "v2.5.0",
+      "digest": ""
+    },
+    "coredns": {
+      "repo": "docker.io/coredns/coredns",
+      "tag": "1.13.2",
+      "digest": ""
+    }
+  },
+  "files": {
+    "k3s-airgap": {
+      "release": "v1.36.6+k3s1",
+      "url": "https://github.com/k3s-io/k3s/releases/download/{release}/k3s-airgap-images-{arch}.tar.zst",
+      "sums_url": "https://github.com/k3s-io/k3s/releases/download/{release}/sha256sum-{arch}.txt",
+      "sha256": {
+        "amd64": "",
+        "arm64": ""
+      }
+    }
+  }
+}

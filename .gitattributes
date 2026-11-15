@@ -1,0 +1,9 @@
+# One line-end rule for the whole repository: files are checked out with LF, so the jdub wrapper and every script run on Linux, macOS and WSL.
+# Only the Windows wrapper keeps CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.zip binary
+*.zst binary
+*.tar binary

@@ -1,0 +1,10 @@
+# An app descriptor (draft: milestone M5 reads it).
+schemaVersion: 1
+kind: app
+name: hello
+hostnames: [hello]
+storage:
+  data: {size: 1Gi}
+backup: {volumes: [data], schedule: '0 2 * * *', retention: 14d}
+upgrade: {strategy: rolling}
+tests: {smoke: tests/smoke.sh, restore: tests/restore.sh}

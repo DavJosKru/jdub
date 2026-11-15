@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JDUB workspace (draft)",
+  "description": "Draft for milestone M6: one workspace is one namespace of its own in the DSOP, for one person.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "kind",
+    "owner",
+    "image"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "workspace"
+    },
+    "owner": {
+      "type": "object",
+      "required": [
+        "username",
+        "email"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "email": {
+          "type": "string",
+          "pattern": "^[^@ ]+@[^@ ]+$"
+        }
+      }
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1
+    },
+    "quota": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "string"
+        },
+        "disk": {
+          "type": "string"
+        }
+      }
+    },
+    "idleTimeout": {
+      "type": "string",
+      "pattern": "^[0-9]+[mhd]$"
+    },
+    "retention": {
+      "type": "string",
+      "pattern": "^[0-9]+[dhw]$"
+    }
+  }
+}
