@@ -1,0 +1,20 @@
+#!/bin/sh
+# jdub: the one command. It needs Python 3.10 or newer and a container runtime (Docker or Podman); nothing else is installed on this computer.
+# It finds its own folder (following links to it), then runs the program that sits beside it.
+here=$0
+while [ -h "$here" ]; do
+  dir=$(cd "$(dirname "$here")" && pwd)
+  link=$(readlink "$here")
+  case $link in /*) here=$link ;; *) here=$dir/$link ;; esac
+done
+root=$(cd "$(dirname "$here")" && pwd)
+JDUB_ROOT=${JDUB_ROOT:-$root}
+PYTHONPATH=$root/src${PYTHONPATH:+:$PYTHONPATH}
+export JDUB_ROOT PYTHONPATH
+for py in python3 python; do
+  if command -v "$py" >/dev/null 2>&1; then
+    exec "$py" -m jdub "$@"
+  fi
+done
+echo "jdub: Python 3.10 or newer is needed and was not found" >&2
+exit 1
