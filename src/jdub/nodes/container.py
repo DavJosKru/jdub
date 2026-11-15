@@ -11,13 +11,15 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from jdub import JdubError
 from jdub.nodes.contract import Access, Disk, Machine, Nodes, Spec
-from jdub.proc import Result
+from jdub.proc import Result, missing_tool
 from jdub.runtime import ContainerSpec
 from jdub.settings import Settings
 
 CLUSTER = "io.jdub.cluster"
 ROLE = "io.jdub.role"
 MANAGED = "io.jdub.managed"
+NODE_INTERFACE = "eth0"      # the network interface of a container that is on one network
+NODE_ROLES = ("server", "agent")        # the machines that run Kubernetes
 
 
 class ContainerNodes(Nodes):
@@ -116,6 +118,8 @@ class ContainerNodes(Nodes):
             self.rt.create
             self.container_spec - Turn a request for a machine into the words of the runtime.
             self.rt.start
+            self.wants_route - Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+            self.give_route - Give a machine on a network with no way out the default route that its software waits for.
             self.machines - List the containers of a cluster, running or not.
         """
         net = self.network(cluster)
@@ -139,8 +143,55 @@ class ContainerNodes(Nodes):
                 record = self.rt.inspect(spec.name)
                 if record is not None and not record.get("State", {}).get("Running"):
                     self.rt.start(spec.name)
+                if self.wants_route(cluster, spec.role):
+                    self.give_route(spec.name)
         by_name = {m.name: m for m in self.machines(cluster)}
         return [by_name[spec.name] for spec in specs]
+
+    def wants_route(self, cluster: str, role: str) -> bool:
+        """Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+
+        Inputs:
+            cluster: the cluster's name.
+            role: the machine's role.
+        Returns:
+            True for a server or an agent when the cluster's network was made with no way out. The network is asked, not the settings, since a network
+            keeps the way it was made whatever the settings say later.
+        Calls:
+            self.rt.network_internal - Say whether a network has no way out.
+            self.network - Name the private network of a cluster.
+        """
+        return role in NODE_ROLES and self.rt.network_internal(self.network(cluster))
+
+    def give_route(self, name: str) -> None:
+        """Give a machine on a network with no way out the default route that its software waits for.
+
+        k3s looks for a default route to find the machine's own address, waits 60 seconds for one to appear, and then stops. A network made with no way
+        out gives its containers none, so one is added here, right after the machine starts: a route through the machine's only interface, which leads
+        nowhere, as the network does. It is added again after every start (a route lives as long as the container's network does) and adding it twice is
+        harmless.
+
+        Inputs:
+            name: the container.
+        Returns:
+            Nothing. A machine that has already stopped is left alone, since the wait for it says why it stopped.
+        Calls:
+            self.rt.exec
+            missing_tool - Say whether a command failed because the program is not in the image.
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+        """
+        said = ""
+        for tool in (["ip"], ["busybox", "ip"]):
+            done = self.rt.exec(name, tool + ["route", "add", "default", "dev", NODE_INTERFACE], 30)
+            said = done.err.strip() or done.out.strip() or f"it ended with code {done.code}"
+            lower = said.lower()
+            if done.code == 0 or "file exists" in lower or "is not running" in lower or "stopped" in lower or "no such container" in lower:
+                return
+            if not missing_tool(done):
+                break
+        raise JdubError(f"{name} is on a network with no way out, and k3s needs a default route in its node (it waits 60 seconds for one and then stops). "
+                        f"JDUB tried to add one with 'ip route add default dev {NODE_INTERFACE}' inside {name} and it did not work: {said}. "
+                        "Leave out --isolated to use a network with a way out, or see docs/TROUBLESHOOTING.md")
 
     def fill(self, spec: Spec) -> None:
         """Put the files of a machine into its container, which has not started yet.
@@ -200,10 +251,14 @@ class ContainerNodes(Nodes):
         Calls:
             self.machines - List the containers of a cluster, running or not.
             self.rt.start
+            self.wants_route - Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+            self.give_route - Give a machine on a network with no way out the default route that its software waits for.
         """
         for machine in self.machines(cluster):
             if machine.state != "running" and (names is None or machine.name in names):
                 self.rt.start(machine.name)
+                if self.wants_route(cluster, machine.role):
+                    self.give_route(machine.name)
         return self.machines(cluster)
 
     def stop(self, cluster: str, names: Optional[Sequence[str]] = None) -> List[Machine]:

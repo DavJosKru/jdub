@@ -6,7 +6,7 @@ import unittest
 from tests import support  # noqa: F401  (puts src on the path)
 from jdub import JdubError
 from jdub.runtime import ContainerSpec
-from jdub.runtime_fake import REFUSES_K3S_KUBECTL, FakeRuntime
+from jdub.runtime_fake import K3S_NO_ROUTE, K3S_REFUSES, NO_IP, REFUSES_K3S_KUBECTL, FakeRuntime
 
 LABELS = {"io.jdub.cluster": "k", "io.jdub.managed": "true"}
 
@@ -146,6 +146,284 @@ class CgroupTests(unittest.TestCase):
         make(rt, "n1")
         rt.state["containers"]["n1"]["log"] = ["one", "two", "three", "four"]
         self.assertEqual((rt.logs("n1", 2), rt.logs("n1", 99), rt.logs("nobody")), ("three\nfour", "one\ntwo\nthree\nfour", "(fake log of nobody)"))
+
+
+class RouteTests(unittest.TestCase):
+    """k3s needs a default route in its node and a network with no way out gives it none: the node waits for one and then ends."""
+
+    ADD = ["route", "add", "default", "dev", "eth0"]
+    CONF = "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"
+    ALLOW = b"apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfailCgroupV1: false\n"
+
+    def started(self, rt, role="server", internal=True, files=None):
+        """Make a container of a role on a network that has a way out or has none, and start it.
+
+        Inputs:
+            rt: the fake runtime.
+            role: its role.
+            internal: True for a network with no way out.
+            files: path to bytes.
+        Returns:
+            Nothing: the container is n1.
+        Calls:
+            make - Create a container of a role on a network, and put files into it.
+        """
+        rt.network_create("net", LABELS, internal=internal)
+        make(rt, "n1", role=role, network="net", files=files)
+        rt.start("n1")
+
+    def test_a_node_nobody_gave_a_route_ends_with_what_real_k3s_wrote(self):
+        """A node nobody gave a route is gone by the first look, with the log the real one wrote.
+
+        On a network with no way out the node is gone by the first look, and its log is the one the first real acceptance run found.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+            self.assertIn
+        """
+        for role in ("server", "agent"):
+            rt = FakeRuntime(images=["img"])
+            self.started(rt, role=role)
+            self.assertEqual(rt.inspect("n1")["State"], {"Status": "exited", "Running": False})
+            said = rt.logs("n1", 100)
+            self.assertEqual(said, "\n".join(K3S_NO_ROUTE))
+            self.assertIn("requires default route but no default route is available, waiting up to 60 seconds for it to appear", said)
+            self.assertIn('no default routes found in \\"/proc/net/route\\" or \\"/proc/net/ipv6_route\\"', said)
+
+    def test_every_kind_of_look_finds_it_gone(self):
+        """Every kind of look finds a node that was never given a route already ended.
+
+        Whatever looks first (inspect, the log, a command, the list) finds a node that was never given a route already ended.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        looks = {"inspect": lambda rt: rt.inspect("n1")["State"]["Status"], "logs": lambda rt: rt.logs("n1").splitlines()[-1][-30:],
+                 "exec": lambda rt: rt.exec("n1", ["echo", "hi"]).err, "containers": lambda rt: rt.containers(LABELS)[0]["State"]["Status"]}
+        expected = {"inspect": "exited", "logs": K3S_NO_ROUTE[-1][-30:], "exec": "Error response from daemon: container n1 is not running",
+                    "containers": "exited"}
+        for look, ask in looks.items():
+            rt = FakeRuntime(images=["img"])
+            self.started(rt)
+            self.assertEqual(ask(rt), expected[look], look)
+
+    def test_a_route_added_after_the_start_keeps_it_running(self):
+        """A route added right after the start keeps the node running.
+
+        `ip route add default dev eth0` right after the start is what lets the node go on, and the log stays as it was.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt)
+        added = rt.exec("n1", ["ip"] + self.ADD)
+        self.assertEqual((added.code, added.out, added.err), (0, "", ""))
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        self.assertEqual(rt.logs("n1"), "(fake log of n1)")
+        self.assertEqual(rt.exec("n1", ["echo", "still here"]).out, "still here\n")
+
+    def test_adding_the_route_twice_says_file_exists_as_the_real_programs_do(self):
+        """Adding the route twice says File exists, with the codes of the two real programs.
+
+        iproute2 ends with code 2 and busybox's applet with code 1 and its name in front, both saying RTNETLINK answers: File exists.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt)
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 0)
+        again = rt.exec("n1", ["ip"] + self.ADD)
+        self.assertEqual((again.code, again.out, again.err), (2, "", "RTNETLINK answers: File exists"))
+        applet = rt.exec("n1", ["busybox", "ip"] + self.ADD)
+        self.assertEqual((applet.code, applet.out, applet.err), (1, "", "ip: RTNETLINK answers: File exists"))
+
+    def test_ip_route_lists_the_default_route_only_when_there_is_one(self):
+        """ip route lists the default route only when there is one.
+
+        The listing has the network's own route always and the default route once it was added, as the kernel's table would.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+            self.assertNotIn
+            self.assertIn
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt)
+        before = rt.exec("n1", ["ip", "route"])
+        self.assertEqual(before.code, 0)
+        self.assertNotIn("default", before.out)
+        self.assertIn("dev eth0 proto kernel scope link src", before.out)
+        rt.exec("n1", ["ip"] + self.ADD)
+        for words in (["ip", "route"], ["ip", "route", "show"], ["busybox", "ip", "route"]):
+            after = rt.exec("n1", words)
+            self.assertEqual(after.out.splitlines()[0], "default dev eth0 scope link", words)
+            self.assertEqual(len(after.out.splitlines()), 2, words)
+
+    def test_a_network_with_a_way_out_gives_the_route_from_the_start(self):
+        """On a network with a way out the route is there from the start.
+
+        On an ordinary network the node needs nothing added; the other roles never wait for a route on any network.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt, internal=False)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        self.assertEqual(rt.exec("n1", ["ip", "route"]).out.splitlines()[0], "default dev eth0 scope link")
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 2)
+        for role in ("registry", "object-store", "dns"):
+            rt = FakeRuntime(images=["img"])
+            self.started(rt, role=role)
+            self.assertEqual(rt.inspect("n1")["State"]["Status"], "running", role)
+            self.assertEqual(rt.logs("n1"), "(fake log of n1)")
+
+    def test_a_restart_needs_the_route_again(self):
+        """After a stop and a start the node waits for a route again.
+
+        A route lives as long as the container's network does: after a stop and a start the node waits for one again.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt)
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 0)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        rt.stop("n1")
+        rt.start("n1")
+        self.assertEqual(rt.exec("n1", ["ip", "route"]).out.count("default"), 0)
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 0)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        rt.stop("n1")
+        rt.start("n1")
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "exited")
+
+    def test_the_route_comes_before_the_cgroup_check(self):
+        """The route comes before the cgroup check: with it a node goes on to the kubelet.
+
+        On cgroup v1 a node that has its route goes on to the kubelet's refusal, and with the permission it runs.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+            self.assertIn
+            self.assertNotIn
+            self.assertNotEqual
+        """
+        rt = FakeRuntime(images=["img"], cgroup="1")
+        self.started(rt)
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 0)
+        said = rt.logs("n1", 100)
+        self.assertIn("kubelet is configured to not run on a host using cgroup v1", said)
+        self.assertNotIn("no default routes found", said)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "exited")
+        rt = FakeRuntime(images=["img"], cgroup="1")
+        self.started(rt, files={self.CONF: self.ALLOW})
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 0)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        rt = FakeRuntime(images=["img"], cgroup="1")
+        self.started(rt, files={self.CONF: self.ALLOW})
+        self.assertEqual(rt.logs("n1", 100).splitlines()[-1], K3S_NO_ROUTE[-1])
+        self.assertNotEqual(K3S_NO_ROUTE[-1], K3S_REFUSES[-1])
+
+    def test_the_images_may_have_the_program_or_only_busybox_or_nothing(self):
+        """The image may have ip, only busybox's applet, or neither.
+
+        `ip` says 127 and what Docker says when the program is not in the image; busybox's applet says its own words when it is missing.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"], ip="busybox")
+        self.started(rt)
+        plain = rt.exec("n1", ["ip"] + self.ADD)
+        self.assertEqual((plain.code, plain.out, plain.err), (127, "", NO_IP))
+        self.assertEqual(rt.exec("n1", ["busybox", "ip"] + self.ADD).code, 0)
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "running")
+        rt = FakeRuntime(images=["img"], ip="none")
+        self.started(rt)
+        self.assertEqual(rt.exec("n1", ["ip"] + self.ADD).code, 127)
+        applet = rt.exec("n1", ["busybox", "ip"] + self.ADD)
+        self.assertEqual((applet.code, applet.out, applet.err), (1, "", "ip: applet not found"))
+        self.assertEqual(rt.inspect("n1")["State"]["Status"], "exited")
+
+    def test_only_the_commands_jdub_uses_are_understood(self):
+        """Another ip command is answered as ip answers an object it does not know.
+
+        Another ip command is answered as ip answers an object it does not know, so that a new command in the code shows up as a failure here.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            self.started - Make a container of a role on a network that has a way out or has none, and start it.
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        self.started(rt)
+        self.assertEqual(rt.exec("n1", ["ip", "link"]).code, 1)
+        self.assertEqual(rt.exec("n1", ["ip", "link"]).err, 'Object "link" is unknown, try "ip help".')
+        self.assertEqual(rt.exec("n1", ["busybox", "ip", "link"]).err, 'ip: Object "link" is unknown, try "ip help".')
+        self.assertEqual(rt.exec("n1", ["ip", "route", "add", "default", "via", "10.0.0.1"]).code, 1)
+        self.assertEqual(rt.exec("n1", ["ip"]).code, 1)
 
 
 class BasicsTests(unittest.TestCase):

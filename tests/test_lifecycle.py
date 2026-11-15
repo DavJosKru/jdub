@@ -173,6 +173,78 @@ class UpTests(Base):
         self.assertEqual(self.lines[0], "profile: A3: three nodes (logical), k3s in containers")
         self.assertEqual(self.lines[-1], "cluster ready")
 
+    def test_one_node_is_started_once_and_waited_for_once(self):
+        """One server is started once and waited for once.
+
+        With one server there is nothing to stage: one line for the start and one wait, and no empty second start.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual([l for l in self.lines if l.startswith(("starting", "waiting"))],
+                         ["starting the ops host: registry, object-store, dns", "starting jdub-a-node-1", "waiting for the cluster: 1 of 1 node(s) ready"])
+
+    def test_a_stopped_three_node_cluster_is_started_all_at_once(self):
+        """A stopped three-node cluster is started all at once.
+
+        Its servers know each other and three of them need two running before any answers, so the first is not waited for alone.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.names - List the containers of the runtime in the order they were made.
+            lifecycle.down
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+        """
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        made = self.names()
+        lifecycle.down(self.ctx)
+        self.again("A3")
+        lifecycle.up(self.ctx)
+        wanted = ["starting jdub-a-node-1, jdub-a-node-2, jdub-a-node-3", "waiting for the cluster: 3 of 3 node(s) ready"]
+        self.assertEqual([l for l in self.lines if l.startswith(("starting jdub", "waiting"))], wanted)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.names(), made)
+
+    def test_a_three_node_cluster_that_is_running_is_left_as_it_is(self):
+        """Up on a running three-node cluster starts nothing new.
+
+        Up on a running cluster starts nothing new: the same containers, and the wait finds all three nodes at once.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.names - List the containers of the runtime in the order they were made.
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+        """
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        made = self.names()
+        self.again("A3")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.names(), made)
+        self.assertEqual([l for l in self.lines if l.startswith("waiting")], ["waiting for the cluster: 3 of 3 node(s) ready"])
+        self.assertEqual(self.lines[-1], "cluster ready")
+
     def test_up_twice_changes_nothing(self):
         """The second run finds everything there: the same containers and the same keys.
 
@@ -586,6 +658,134 @@ class WarningTests(Base):
         self.assertFalse(self.ctx.kubeconfig_path().exists())
         self.assertEqual(self.kube("get", "nodes")[0], 0)
         self.assertEqual(self.rt.inspect("jdub-a-node-1")["NetworkSettings"]["Ports"], {})
+
+
+class NoWayOutTests(Base):
+    """A network with no way out gives a node no default route, and k3s ends after waiting 60 seconds for one: JDUB adds the route as it starts the node."""
+
+    ROUTE = "default dev eth0 scope link"
+
+    def routed(self, count):
+        """Say how the routes of the cluster's nodes and their states are.
+
+        Inputs:
+            count: how many nodes the cluster has.
+        Returns:
+            A list of (state, first line of `ip route`) for the nodes in order.
+        Calls:
+            self.rt.inspect
+            self.rt.exec
+        """
+        names = [f"jdub-a-node-{number}" for number in range(1, count + 1)]
+        return [(self.rt.inspect(name)["State"]["Status"], self.rt.exec(name, ["ip", "route"]).out.splitlines()[0]) for name in names]
+
+    def test_one_node_comes_up_with_its_route(self):
+        """`up` on such a network reaches cluster ready, and the node has the route that kept it alive.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.routed - Say how the routes of the cluster's nodes and their states are.
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.routed(1), [("running", self.ROUTE)])
+
+    def test_three_nodes_come_up_with_their_routes(self):
+        """The first node, and the two that start together after it, all get the route.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.routed - Say how the routes of the cluster's nodes and their states are.
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.routed(3), [("running", self.ROUTE)] * 3)
+
+    def test_down_and_up_give_the_routes_again(self):
+        """The next up adds the route to every node again.
+
+        The route lives as long as the container's network does, so the next `up` has to add it again to every node.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            lifecycle.down
+            self.again - Make a new context on the same runtime, as the next run of jdub would.
+            self.assertEqual
+            self.routed - Say how the routes of the cluster's nodes and their states are.
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.make("A3")
+        lifecycle.up(self.ctx)
+        lifecycle.down(self.ctx)
+        self.again("A3")
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.routed(3), [("running", self.ROUTE)] * 3)
+
+    def test_without_ip_in_the_image_up_stops_with_the_way_out_of_it(self):
+        """With no ip in the image, up stops at once with an error that names the cause.
+
+        No `ip` and no applet: `up` ends at once with an error that names the cause, and does not wait for a cluster that cannot come.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.assertRaises
+            lifecycle.up
+            self.assertIn
+            self.assertEqual
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.make(ip="none")
+        with self.assertRaises(JdubError) as caught:
+            lifecycle.up(self.ctx)
+        for word in ("jdub-a-node-1 is on a network with no way out", "'ip route add default dev eth0'", "Leave out --isolated"):
+            self.assertIn(word, str(caught.exception))
+        self.assertEqual([line for line in self.lines if line.startswith("waiting")], [])
+
+    def test_a_network_with_a_way_out_needs_none_of_this(self):
+        """On an ordinary network the node has its route from the start and the cluster comes up as before.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            lifecycle.up
+            self.assertEqual
+            self.routed - Say how the routes of the cluster's nodes and their states are.
+            self.rt.exec
+        """
+        self.make()
+        lifecycle.up(self.ctx)
+        self.assertEqual(self.lines[-1], "cluster ready")
+        self.assertEqual(self.routed(1), [("running", self.ROUTE)])
+        self.assertEqual(self.rt.exec("jdub-a-node-1", ["ip", "route", "add", "default", "dev", "eth0"]).code, 2)
 
 
 class CgroupTests(Base):

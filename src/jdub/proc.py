@@ -43,3 +43,17 @@ def run(argv: Sequence[str], timeout: Optional[float] = None, stdin: Optional[st
     except OSError as bad:
         return Result(NOT_FOUND, "", f"{argv[0]}: {bad}")
     return Result(done.returncode, done.stdout or "", done.stderr or "")
+
+
+def missing_tool(done: Result) -> bool:
+    """Say whether a command failed because the program is not in the image.
+
+    Inputs:
+        done: what the command gave.
+    Returns:
+        True for exit codes 126 and 127 and for the words every runtime uses when it cannot find a program.
+    Calls:
+        None.
+    """
+    said = (done.err + done.out).lower()
+    return done.code in (126, 127) or "executable file not found" in said or "applet not found" in said or "not found in $path" in said

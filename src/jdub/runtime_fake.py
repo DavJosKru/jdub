@@ -40,6 +40,16 @@ K3S_REFUSES = (
     'time="2026-11-15T05:23:54Z" level=error msg="Shutdown request received: \\"kubelet exited: ' + REFUSAL[len("Error: "):] + '\\""',
 ) + tuple(f'time="2026-11-15T05:23:54Z" level=info msg="Imported docker.io/rancher/mirrored-image-{number}"' for number in range(24))
 
+# What a k3s node wrote on a network with no way out, which gives it no default route (seen in the first real `jdub accept`): it waits 60 seconds for one
+# to appear and then ends. The fake does not wait: a node nobody gave a route has ended by the next look at it.
+K3S_NO_ROUTE = (
+    'time="2026-11-15T06:56:45Z" level=warning msg="cgroup2 is not mounted. cgroup2 evacuation is discarded."',
+    'time="2026-11-15T06:56:45Z" level=info msg="Node address auto-detection requires default route but no default route is available, waiting up to 60 seconds for it to appear..."',
+    'time="2026-11-15T06:57:45Z" level=info msg="Shutdown request received"',
+    'time="2026-11-15T06:57:45Z" level=fatal msg="Error: context deadline exceeded\\nno default routes found in \\"/proc/net/route\\" or \\"/proc/net/ipv6_route\\""',
+)
+NO_IP = 'OCI runtime exec failed: exec failed: unable to start container process: exec: "ip": executable file not found in $PATH: unknown'
+
 
 def fake_download(url: str, dest: Any, emit: Any) -> str:
     """Stand in for the builder's download: write a small file and give back the archive's hash.
@@ -75,7 +85,7 @@ class FakeRuntime:
     name = "fake"
 
     def __init__(self, path: str = "", images: Iterable[str] = (), fail: Iterable[str] = (), ready_after: int = 0, never_ready: bool = False,
-                 cgroup: str = "2", kubectl_says: str = "") -> None:
+                 cgroup: str = "2", kubectl_says: str = "", ip: str = "ip") -> None:
         """Start empty, or from the state file.
 
         Inputs:
@@ -88,12 +98,13 @@ class FakeRuntime:
                 kubelet was given permission (a .conf file in the kubelet's drop-in folder that sets failCgroupV1 to false).
             kubectl_says: when it is not empty, every kubectl command in a node fails with these words, as when the node runs but kubectl cannot
                 use it (the real first run did this).
+            ip: which program in the images adds a route: "ip" (the program itself), "busybox" (only busybox's applet: `busybox ip`) or "none".
         Returns:
             Nothing.
         Calls:
             self.load - Read the state file, when there is one.
         """
-        self.cgroup, self.kubectl_says = cgroup, kubectl_says
+        self.cgroup, self.kubectl_says, self.ip_tool = cgroup, kubectl_says, ip
         self.path, self.fail, self.ready_after, self.never_ready = path, set(fail), ready_after, never_ready
         self.state: Dict[str, Any] = {"networks": {}, "volumes": {}, "containers": {}, "images": sorted(images), "polls": {}, "next_ip": 2}
         self.calls: List[str] = []
@@ -343,12 +354,46 @@ class FakeRuntime:
             followed by a long tail about something else. A real one takes a few seconds to get there; here it is done by the time start returns.
         Calls:
             self.move - Change the state of a container.
-            self.permits_cgroup_v1 - Say whether a node's kubelet was given permission to run on cgroup v1.
+            self.refuse_on_cgroup_v1 - Stop a k3s node on cgroup v1 whose kubelet has no permission, as Kubernetes 1.35 and later do.
             self.save - Write the state file, when there is one.
         """
         box = self.move(name, "running")
-        if self.cgroup == "1" and box["labels"].get("io.jdub.role") in ("server", "agent") and not self.permits_cgroup_v1(box):
+        box["route"] = not self.state["networks"].get(box["network"], {}).get("internal")        # a network with no way out gives no default route
+        box["waiting"] = False
+        if box["labels"].get("io.jdub.role") in ("server", "agent"):
+            if box["route"]:
+                self.refuse_on_cgroup_v1(box)
+            else:
+                box["waiting"] = True
+        self.save()
+
+    def refuse_on_cgroup_v1(self, box: Dict[str, Any]) -> None:
+        """Stop a k3s node on cgroup v1 whose kubelet has no permission, as Kubernetes 1.35 and later do.
+
+        Inputs:
+            box: the container's record.
+        Returns:
+            Nothing.
+        Calls:
+            self.permits_cgroup_v1 - Say whether a node's kubelet was given permission to run on cgroup v1.
+        """
+        if self.cgroup == "1" and not self.permits_cgroup_v1(box):
             box["state"], box["log"] = "exited", list(K3S_REFUSES)
+
+    def expire(self, name: str) -> None:
+        """End a k3s node that has been waiting for a default route nobody gave it, at the first look at it.
+
+        Inputs:
+            name: the container.
+        Returns:
+            Nothing. Real k3s waits 60 seconds and then ends with the lines in K3S_NO_ROUTE.
+        Calls:
+            self.save - Write the state file, when there is one.
+        """
+        box = self.state["containers"].get(name)
+        if box is not None and box.get("waiting") and box["state"] == "running":
+            box["waiting"] = False
+            box["state"], box["log"] = "exited", list(K3S_NO_ROUTE)
             self.save()
 
     def permits_cgroup_v1(self, box: Dict[str, Any]) -> bool:
@@ -453,6 +498,40 @@ class FakeRuntime:
             return Result(0, f"configmap/{words[2]}\n", "") if found else Result(1, "", f'Error from server (NotFound): configmaps "{words[2]}" not found')
         return Result(1, "", f"fake kubectl: not understood: {' '.join(words)}")
 
+    def ip(self, box: Dict[str, Any], words: Sequence[str], applet: bool) -> Result:
+        """Answer the `ip route` commands JDUB uses, the way iproute2 and busybox's applet do.
+
+        Inputs:
+            box: the container's record.
+            words: what follows ip.
+            applet: True when it was called as `busybox ip`.
+        Returns:
+            The Result. Adding the default route to a k3s node that waits for one lets it go on (to the cgroup check, which comes after it); adding it
+            twice says File exists. Which of the two programs exists is the `ip` setting: "ip" has both, "busybox" only the applet, "none" neither.
+        Calls:
+            Result
+            self.refuse_on_cgroup_v1 - Stop a k3s node on cgroup v1 whose kubelet has no permission, as Kubernetes 1.35 and later do.
+            self.save - Write the state file, when there is one.
+        """
+        if applet and self.ip_tool == "none":
+            return Result(1, "", "ip: applet not found")
+        if not applet and self.ip_tool != "ip":
+            return Result(127, "", NO_IP)
+        prefix = "ip: " if applet else ""
+        text = " ".join(words)
+        if text == "route add default dev eth0":
+            if box.get("route"):
+                return Result(1 if applet else 2, "", prefix + "RTNETLINK answers: File exists")
+            box["route"] = True
+            if box.pop("waiting", False):
+                self.refuse_on_cgroup_v1(box)
+            self.save()
+            return Result(0, "", "")
+        if text in ("route", "route show"):
+            return Result(0, "".join(f"{line}\n" for line in (["default dev eth0 scope link"] if box.get("route") else [])
+                                    + [f"172.28.0.0/16 dev eth0 proto kernel scope link src {box['ip']}"]), "")
+        return Result(1, "", prefix + f'Object "{words[0] if words else ""}" is unknown, try "ip help".')
+
     def lookup(self, box: Dict[str, Any], words: Sequence[str]) -> Result:
         """Answer busybox's wget and nslookup the way the three kinds of container would.
 
@@ -490,16 +569,20 @@ class FakeRuntime:
             The Result; 127 for a command it does not know.
         Calls:
             self.step - Note a call and break it when a test asked for that.
+            self.expire - End a k3s node that has been waiting for a default route nobody gave it, at the first look at it.
             Result
             base64.b64decode
+            self.ip - Answer the `ip route` commands JDUB uses, the way iproute2 and busybox's applet do.
             self.kube - Answer a kubectl command the way a cluster of k3s containers would.
             self.lookup - Answer busybox's wget and nslookup the way the three kinds of container would.
         """
         self.step("exec", name)
+        words = list(argv)
+        if words[:1] != ["ip"] and words[:2] != ["busybox", "ip"]:
+            self.expire(name)
         box = self.state["containers"].get(name)
         if box is None or box["state"] != "running":
             return Result(1, "", f"Error response from daemon: container {name} is not running")
-        words = list(argv)
         if words[:1] == ["echo"]:
             return Result(0, " ".join(words[1:]) + "\n", "")
         if words[:1] == ["cat"] and len(words) == 2:
@@ -508,6 +591,10 @@ class FakeRuntime:
             if words[1] == "/etc/rancher/k3s/k3s.yaml":
                 return Result(0, KUBECONFIG, "")
             return Result(1, "", f"cat: {words[1]}: No such file or directory")
+        if words[:1] == ["ip"]:
+            return self.ip(box, words[1:], False)
+        if words[:2] == ["busybox", "ip"]:
+            return self.ip(box, words[2:], True)
         if words[:1] == ["kubectl"]:
             return self.kube(name, words[1:])
         if words[:2] == ["k3s", "kubectl"]:
@@ -552,8 +639,10 @@ class FakeRuntime:
             The record, or None.
         Calls:
             self.load - Read the state file, when there is one.
+            self.expire - End a k3s node that has been waiting for a default route nobody gave it, at the first look at it.
         """
         self.load()
+        self.expire(name)
         box = self.state["containers"].get(name)
         if box is None:
             return None
@@ -707,7 +796,9 @@ class FakeRuntime:
             The text.
         Calls:
             self.load - Read the state file, when there is one.
+            self.expire - End a k3s node that has been waiting for a default route nobody gave it, at the first look at it.
         """
         self.load()
+        self.expire(name)
         box = self.state["containers"].get(name) or {}
         return "\n".join((box.get("log") or [f"(fake log of {name})"])[-tail:])

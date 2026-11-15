@@ -22,6 +22,13 @@ SHUTDOWN = 'time="2026-11-15T05:23:54Z" level=error msg="Shutdown request receiv
 AFTER = 'time="2026-11-15T05:23:54Z" level=error msg="Failed to migrate node-password secrets: context canceled"'
 WATCH = 'E1115 05:23:54.173581      44 reflector.go:227] "Failed to watch" err="failed to list *v1.Addon: the server could not find the requested resource (get addons.meta.k8s.io)" logger="UnhandledError" reflector="k8s.io/client-go@v1.36.6-k3s1/tools/cache/reflector.go:343" type="*v1.Addon"'
 REAL = (RETRY, EMPTY, QUOTAS, ERROR, SHUTDOWN, AFTER, WATCH) + tuple(f'time="2026-11-15T05:23:54Z" level=info msg="Imported docker.io/rancher/mirrored-image-{n}"' for n in range(20))
+# The whole log of a k3s node on a network with no way out, copied from the first real `jdub accept`: a warning, the wait for a default route that
+# nothing gives it, 60 seconds, then the shutdown and the fatal line.
+CGROUP2 = 'time="2026-11-15T06:56:45Z" level=warning msg="cgroup2 is not mounted. cgroup2 evacuation is discarded."'
+WAITING = 'time="2026-11-15T06:56:45Z" level=info msg="Node address auto-detection requires default route but no default route is available, waiting up to 60 seconds for it to appear..."'
+GIVEN_UP = 'time="2026-11-15T06:57:45Z" level=info msg="Shutdown request received"'
+NO_ROUTE = 'time="2026-11-15T06:57:45Z" level=fatal msg="Error: context deadline exceeded\\nno default routes found in \\"/proc/net/route\\" or \\"/proc/net/ipv6_route\\""'
+NO_ROUTE_LOG = (CGROUP2, WAITING, GIVEN_UP, NO_ROUTE)
 
 
 class SpecTests(unittest.TestCase):
@@ -460,6 +467,22 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(cluster.reasons("\n".join(REAL)), [ERROR, SHUTDOWN])
         self.assertEqual(cluster.reasons("\n".join(reversed(REAL))), [SHUTDOWN, ERROR])
 
+    def test_the_reason_a_node_without_a_default_route_gives_is_picked_out_too(self):
+        """A node that waited for a default route gives its shutdown and fatal lines as the reason.
+
+        The log of a node that waited 60 seconds for a route gives the shutdown and the fatal line, and not the warning or the wait.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            cluster.reasons
+        """
+        self.assertEqual(cluster.reasons("\n".join(NO_ROUTE_LOG)), [GIVEN_UP, NO_ROUTE])
+        self.assertEqual(cluster.reasons("\n".join([CGROUP2, WAITING])), [])
+
     def test_how_many_and_how_long(self):
         """At most the limit is given, lines are cut at 600 characters, and a quiet log gives nothing.
 
@@ -496,6 +519,29 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(cluster.reasons("\n".join(quiet + [fatal, klog, panic])), [fatal, klog, panic])
         self.assertEqual(cluster.reasons("\n".join(quiet)), [])
 
+    def test_the_advice_for_a_node_without_a_default_route_says_what_jdub_does_and_what_to_run(self):
+        """A node that waited for a default route gets advice that names the cause and the commands.
+
+        The log of a node that waited for a default route gets the cause, what JDUB adds, the command that starts it again and the one that looks.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            cluster.advice
+            self.assertIn
+            self.assertNotIn
+            self.assertEqual
+        """
+        said = cluster.advice("\n".join(NO_ROUTE_LOG))
+        for word in ("default route", "a network with no way out gives it none", "'ip route add default dev eth0'", "'jdub up'", "'docker exec NODE ip route'",
+                     "docs/TROUBLESHOOTING.md"):
+            self.assertIn(word, said)
+        self.assertNotIn("cgroup", said)
+        self.assertNotIn("destroy", said)
+        self.assertEqual(cluster.advice(WAITING), said)
+
     def test_the_advice_is_given_for_cgroup_v1_and_for_nothing_else(self):
         """The cgroup v1 refusal gets the way out; any other log gets no advice.
 
@@ -508,12 +554,14 @@ class ReasonTests(unittest.TestCase):
         Calls:
             cluster.advice
             self.assertIn
+            self.assertNotIn
             self.assertEqual
         """
         said = cluster.advice("\n".join(REAL))
         for word in ("1.35", "JDUB_CGROUP_V1=allow", "'jdub destroy' and then 'jdub up'", "data is kept", "docs/TROUBLESHOOTING.md"):
             self.assertIn(word, said)
-        self.assertEqual(cluster.advice("\n".join([RETRY, QUOTAS, AFTER])), "")
+        self.assertNotIn("default route", said)
+        self.assertEqual(cluster.advice("\n".join([RETRY, QUOTAS, AFTER, CGROUP2])), "")
         self.assertEqual(cluster.advice(""), "")
 
     def test_the_account_puts_the_reason_before_the_last_lines(self):

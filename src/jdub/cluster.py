@@ -236,6 +236,11 @@ def advice(text: str) -> str:
     Calls:
         None.
     """
+    if "default route" in text:
+        return ("k3s needs a default route inside the node to find its own address, and a network with no way out gives it none. JDUB adds one each time it starts "
+                "a node on such a network ('ip route add default dev eth0'), so a node that shows this was started some other way (docker start, or an earlier "
+                "JDUB) or did not take the route: 'jdub up' starts it again with its route, and 'docker exec NODE ip route' shows what the node has "
+                "(docs/TROUBLESHOOTING.md)")
     if "cgroup v1" in text:
         return ("That is Kubernetes 1.35 and later refusing a runtime on cgroup v1. JDUB gives the node the permission when it makes it (JDUB_CGROUP_V1=allow), "
                 "so a node that an earlier run made without it has to be made again: 'jdub destroy' and then 'jdub up' (its data is kept). "

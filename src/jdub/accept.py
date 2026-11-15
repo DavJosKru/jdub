@@ -18,7 +18,7 @@ from jdub import MILESTONE, VERSION, JdubError, cluster, lifecycle, measure, pro
 from jdub import status as status_report
 from jdub.lifecycle import Context
 from jdub.lock import Lock
-from jdub.proc import Result
+from jdub.proc import Result, missing_tool
 from jdub.settings import Settings
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
@@ -92,20 +92,6 @@ class Report:
         """
         return {"jdub": VERSION, "milestone": MILESTONE, "started": self.started, "runtime": self.runtime, "ok": self.ok, "counts": self.counts(),
                 "steps": self.steps, "memory": self.memory}
-
-
-def missing_tool(done: Result) -> bool:
-    """Say whether a command failed because the program is not in the image.
-
-    Inputs:
-        done: what the command gave.
-    Returns:
-        True for exit codes 126 and 127 and for the words every runtime uses when it cannot find a program.
-    Calls:
-        None.
-    """
-    said = (done.err + done.out).lower()
-    return done.code in (126, 127) or "executable file not found" in said or "applet not found" in said or "not found in $path" in said
 
 
 class Acceptance:

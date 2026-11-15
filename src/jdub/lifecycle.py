@@ -204,9 +204,14 @@ def up(ctx: Context) -> None:
         ctx.nodes.create(p.name, services)
         ops.watch(ctx.nodes, p.name, [s.name for s in services], emit, ctx.sleep)
     specs = cluster.server_specs(p, ctx.cfg, ctx.lock, keys["token"], seed.airgap_path(ctx.cfg), cgroup)
-    emit(f"starting {specs[0].name}")
-    ctx.nodes.create(p.name, specs[:1])
-    if len(specs) > 1:
+    if found or len(specs) == 1:
+        # One server, or a cluster that was made before: its servers already know each other, and three of them need two running before any answers,
+        # so a first server started alone would wait for ever. They start together.
+        emit("starting " + ", ".join(s.name for s in specs))
+        ctx.nodes.create(p.name, specs)
+    else:
+        emit(f"starting {specs[0].name}")
+        ctx.nodes.create(p.name, specs[:1])
         cluster.wait_ready(ctx.nodes, p.name, 1, ctx.cfg, emit, ctx.clock, ctx.sleep, dns=False)
         emit("starting " + ", ".join(s.name for s in specs[1:]))
         ctx.nodes.create(p.name, specs[1:])

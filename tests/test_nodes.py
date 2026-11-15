@@ -4,6 +4,7 @@ import unittest
 from tests import support
 from jdub import JdubError
 from jdub.lock import Lock
+from jdub.proc import Result
 from jdub.nodes import adapter_for
 from jdub.nodes.contract import Disk, File, Spec, check_contract
 from jdub.nodes.container import ContainerNodes
@@ -266,6 +267,313 @@ class ContainerAdapterTests(unittest.TestCase):
         self.assertEqual(self.nodes.container_spec("k", spec).ports, ())
         self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "0"
         self.assertEqual(self.nodes.container_spec("k", spec).ports, (("127.0.0.1", 6443, 6443),))
+
+    def isolated(self, **runtime):
+        """Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+
+        Make the settings ask for a network with no way out, and the adapter on a runtime that has the programs asked for.
+
+        Inputs:
+            runtime: FakeRuntime arguments, such as ip="busybox".
+        Returns:
+            Nothing: self.rt and self.nodes are the new ones.
+        Calls:
+            self.lab.runtime - Make a fake runtime that holds the images and the k3s system images, as after a seed build.
+            ContainerNodes
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.rt = self.lab.runtime(**runtime)
+        self.nodes = ContainerNodes(self.rt, self.lab.cfg)
+
+    def answering(self, code, said, asked):
+        """Make a stand-in for the runtime's exec that answers every command the same way.
+
+        It notes each command it is asked.
+
+        Inputs:
+            code: the exit code of every answer.
+            said: the words on its standard error.
+            asked: a list that gets (container, command) for each command.
+        Returns:
+            The function to put in place of the runtime's exec.
+        Calls:
+            Result
+        """
+        def answer(name, argv, timeout=60, stdin=None):
+            """Answer a command the same way whatever it is.
+
+            Inputs:
+                name: the container.
+                argv: the command.
+                timeout: ignored.
+                stdin: ignored.
+            Returns:
+                The Result: the code and the words that were asked for.
+            Calls:
+                asked.append
+                Result
+            """
+            asked.append((name, list(argv)))
+            return Result(code, "", said)
+
+        return answer
+
+    def pair(self):
+        """Give a server, an agent and a registry for one cluster, k.
+
+        Inputs:
+            None.
+        Returns:
+            The three Specs.
+        Calls:
+            Spec
+        """
+        return [Spec("k-s", "server", self.image), Spec("k-a", "agent", self.image), Spec("k-r", "registry", self.image)]
+
+    def test_a_node_on_a_network_with_no_way_out_is_given_a_route(self):
+        """Kubernetes nodes, and only they, get the default route as they start on such a network.
+
+        Kubernetes nodes, and only they, get `ip route add default dev eth0` as they start, so that k3s finds an address and goes on.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+            self.rt.calls.count
+            self.rt.inspect
+            self.rt.exec
+            self.assertNotIn
+            self.nodes.wants_route - Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+        """
+        self.isolated()
+        made = self.nodes.create("k", self.pair())
+        self.assertEqual([m.state for m in made], ["running", "running", "running"])
+        for name in ("k-s", "k-a"):
+            self.assertEqual(self.rt.calls.count(f"exec {name}"), 1, name)       # one command: the route
+            self.assertEqual(self.rt.inspect(name)["State"]["Status"], "running", name)
+            self.assertEqual(self.rt.exec(name, ["ip", "route"]).out.splitlines()[0], "default dev eth0 scope link", name)
+        self.assertNotIn("exec k-r", self.rt.calls)
+        self.assertEqual([self.nodes.wants_route("k", role) for role in ("server", "agent", "registry", "object-store", "dns")], [True, True, False, False, False])
+
+    def test_nothing_is_added_on_a_network_with_a_way_out(self):
+        """An ordinary network gives the node its route, so the adapter does not touch the node.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+            self.assertFalse
+            self.nodes.wants_route - Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+        """
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "0"
+        made = self.nodes.create("k", self.pair())
+        self.assertEqual([m.state for m in made], ["running", "running", "running"])
+        self.assertEqual([call for call in self.rt.calls if call.startswith("exec ")], [])
+        self.assertFalse(self.nodes.wants_route("k", "server"))
+
+    def test_the_route_is_given_again_after_every_start(self):
+        """A node started again needs its route again, whichever way it is started.
+
+        A route lives as long as the container's network does, so a node started again needs it again, whichever way it is started.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.nodes.create
+            self.assertEqual
+            self.rt.calls.count
+            self.nodes.start
+            self.nodes.stop
+            self.rt.inspect
+        """
+        self.isolated()
+        specs = self.pair()
+        self.nodes.create("k", specs)
+        self.assertEqual(self.rt.calls.count("exec k-s"), 1)
+        self.nodes.start("k")                       # everything runs: nothing to start, so nothing to add
+        self.assertEqual(self.rt.calls.count("exec k-s"), 1)
+        self.nodes.stop("k")
+        self.nodes.start("k", ["k-s"])
+        self.assertEqual((self.rt.calls.count("exec k-s"), self.rt.calls.count("exec k-a")), (2, 1))
+        self.assertEqual((self.rt.inspect("k-s")["State"]["Status"], self.rt.inspect("k-a")["State"]["Status"]), ("running", "exited"))
+        self.nodes.stop("k")
+        self.nodes.create("k", specs)
+        self.assertEqual((self.rt.calls.count("exec k-s"), self.rt.calls.count("exec k-a"), self.rt.calls.count("exec k-r")), (3, 2, 0))
+        self.assertEqual([self.rt.inspect(name)["State"]["Status"] for name in ("k-s", "k-a", "k-r")], ["running", "running", "running"])
+
+    def test_a_node_that_already_has_its_route_is_not_a_failure(self):
+        """A node that already has its route is not a failure.
+
+        Doing it twice (a run that stopped halfway and is run again) is answered with File exists, which is the route being there.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+            self.rt.calls.count
+            self.rt.inspect
+        """
+        self.isolated()
+        self.nodes.create("k", self.pair())
+        self.nodes.create("k", self.pair())
+        self.assertEqual(self.rt.calls.count("exec k-s"), 2)
+        self.assertEqual(self.rt.inspect("k-s")["State"]["Status"], "running")
+
+    def test_an_image_with_only_busybox_gets_the_route_through_its_applet(self):
+        """When there is no `ip` program the applet is tried, after the program.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+            self.rt.calls.count
+            self.rt.inspect
+            self.rt.exec
+        """
+        self.isolated(ip="busybox")
+        self.nodes.create("k", self.pair())
+        self.assertEqual((self.rt.calls.count("exec k-s"), self.rt.calls.count("exec k-a")), (2, 2))
+        self.assertEqual(self.rt.inspect("k-s")["State"]["Status"], "running")
+        self.assertEqual(self.rt.exec("k-a", ["busybox", "ip", "route"]).out.splitlines()[0], "default dev eth0 scope link")
+
+    def test_without_any_program_the_error_says_what_was_tried_and_what_to_do(self):
+        """With no ip and no applet the error says what was tried and what to do.
+
+        No `ip` and no applet: an error that names the node, the command, what came back and the way out of it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.assertRaises
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertIn
+            self.assertEqual
+            self.rt.calls.count
+        """
+        self.isolated(ip="none")
+        with self.assertRaises(JdubError) as caught:
+            self.nodes.create("k", self.pair())
+        said = str(caught.exception)
+        for words in ("k-s is on a network with no way out", "k3s needs a default route", "waits 60 seconds", "'ip route add default dev eth0' inside k-s",
+                      "ip: applet not found", "Leave out --isolated", "docs/TROUBLESHOOTING.md"):
+            self.assertIn(words, said)
+        self.assertEqual(self.rt.calls.count("exec k-s"), 2)
+        self.assertEqual(self.rt.calls.count("exec k-a"), 0)
+
+    def test_another_failure_is_reported_at_once_and_not_tried_with_the_other_program(self):
+        """A refused command is reported at once; the other program is not tried.
+
+        A command that was found and refused is not a missing program: one attempt, and the error carries what the program said.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.answering - Make a stand-in for the runtime's exec that answers every command the same way.
+            self.assertRaises
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+            self.assertIn
+        """
+        self.isolated()
+        asked = []
+        self.rt.exec = self.answering(2, "RTNETLINK answers: Operation not permitted\n", asked)
+        with self.assertRaises(JdubError) as caught:
+            self.nodes.create("k", self.pair())
+        self.assertEqual(asked, [("k-s", ["ip", "route", "add", "default", "dev", "eth0"])])
+        self.assertIn("did not work: RTNETLINK answers: Operation not permitted.", str(caught.exception))
+
+    def test_a_node_that_has_stopped_meanwhile_is_left_to_the_wait(self):
+        """A node that ended before the command is left to the wait for the cluster.
+
+        If the node ended between its start and the command, the wait for the cluster says why it ended: no error from here.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.answering - Make a stand-in for the runtime's exec that answers every command the same way.
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.assertEqual
+        """
+        for said in ("Error response from daemon: container 1a2b is not running", "Error response from daemon: No such container: k-s",
+                     "OCI runtime exec failed: exec failed: cannot exec in a stopped container: unknown"):
+            self.isolated()
+            asked = []
+            self.rt.exec = self.answering(1, said, asked)
+            self.nodes.create("k", self.pair())
+            self.assertEqual([name for name, _ in asked], ["k-s", "k-a"], said)
+
+    def test_the_network_decides_not_the_settings(self):
+        """The network decides whether a route is given, not the settings.
+
+        A network keeps the way it was made, so a start later follows the network, whatever the settings say by then.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.isolated - Make the settings ask for a network with no way out, on a runtime with the programs asked for.
+            self.nodes.create
+            self.pair - Give a server, an agent and a registry for one cluster, k.
+            self.nodes.stop
+            self.nodes.start
+            self.assertEqual
+            self.rt.calls.count
+            self.lab.runtime - Make a fake runtime that holds the images and the k3s system images, as after a seed build.
+            ContainerNodes
+            Spec
+            self.assertFalse
+            self.nodes.wants_route - Say whether a machine needs a default route given: a Kubernetes node on a network with no way out.
+        """
+        self.isolated()
+        self.nodes.create("k", self.pair())
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "0"
+        self.nodes.stop("k")
+        self.nodes.start("k")
+        self.assertEqual(self.rt.calls.count("exec k-s"), 2)
+        self.rt = self.lab.runtime()
+        self.nodes = ContainerNodes(self.rt, self.lab.cfg)
+        self.nodes.create("other", [Spec("other-s", "server", self.image)])
+        self.lab.cfg.values["JDUB_NETWORK_INTERNAL"] = "1"
+        self.nodes.stop("other")
+        self.nodes.start("other")
+        self.assertEqual(self.rt.calls.count("exec other-s"), 0)
+        self.assertFalse(self.nodes.wants_route("other", "server"))
 
     def test_hints_are_read_only_here(self):
         """privileged, tmpfs and ulimits come from the neutral hints.
