@@ -72,9 +72,9 @@ A computer that has a connection does steps 1 and 3 in one go: `seed build` also
 
 ## What this does not cover yet
 
-- The container runtime and Python themselves must already be installed. JDUB does not install them.
+- The container runtime and Python themselves must already be installed. JDUB does not install them. Milestone M1b plans to change that (see [Installation](INSTALLATION.md)).
 - Later milestones add more to the seed (the deployment pipeline, the gateway, the Core apps). Each arrives with its own entry in the lock and in the seed, and with its own check here.
-- On a network with no way out a node has no default route, and k3s needs one: it waits 60 seconds for one and then ends (the first `./jdub accept` showed exactly that). JDUB gives each node a route that leads nowhere (`ip route add default dev eth0`) right after it starts, every time it starts. That this is enough for everything k3s does on such a network has not been seen yet; the next `./jdub accept` is what shows it. If `./jdub up` works and `./jdub up --isolated` does not, say so with the report.
+- On a network with no way out a node has no default route, and k3s needs one: it waits 60 seconds for one and then ends (the first `./jdub accept` showed exactly that). JDUB gives each node a route that leads nowhere (`ip route add default dev eth0`) right after it starts, every time it starts. With that route one node and three nodes came up on such a network, the first of three could be stopped and taken back, and a node could not reach an address on the internet (the acceptance run of 2026-11-15). If `./jdub up` works and `./jdub up --isolated` does not, say so with the report.
 
 ## If it does not work
 

@@ -9,3 +9,8 @@ ci-out/
 seed-out/
 *.tar
 *.tar.zst
+
+# The Windows probe's throwaway Linux and its report (scripts/spikes/windows-wsl/), never committed
+scripts/spikes/windows-wsl/probe-rootfs.tar.gz
+scripts/spikes/windows-wsl/probe-report.txt
+scripts/spikes/windows-wsl/probe-report-*.txt

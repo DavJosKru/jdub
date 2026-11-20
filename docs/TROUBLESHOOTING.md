@@ -1,6 +1,6 @@
 # Troubleshooting
 
-What to check first, and what the common failures mean. JDUB has not yet passed its acceptance run on a real Docker. Its first real start, inside WSL on cgroup v1, failed as the rows about a node that "stopped by itself" and about cgroup v1 describe, and the rest of this list comes from how the program is built and not from real failures, so it says "may" where it is a guess. Every real failure that gets reported belongs here.
+What to check first, and what the common failures mean. JDUB passed its acceptance run on a real Docker on 2026-11-15 (inside WSL 2 on Windows, cgroup v1), after its first real starts failed as the rows about a node that "stopped by itself", about cgroup v1 and about a default route describe. The rest of this list comes from how the program is built and not from real failures, so it says "may" where it is a guess. Every real failure that gets reported belongs here.
 
 ## Check first
 
@@ -13,6 +13,7 @@ What to check first, and what the common failures mean. JDUB has not yet passed 
 
 | Message or sign | What it means | What to do |
 | --- | --- | --- |
+| On Windows, a window opens and closes at once when `jdub.cmd` is run | Most likely a double-click, which gives `jdub.cmd` no command. Windows closes the window when the file ends, so what it printed is gone before it can be read. This copy of `jdub.cmd` lists the commands and waits for a key; an older copy closes at once | Open Command Prompt or PowerShell, go to the JDUB folder and type `jdub.cmd --version`, then `jdub.cmd status`. If the answer is `jdub: Python 3.10 or newer is needed and was not found`, install it from python.org with the `py` launcher ticked and open a new terminal. An older copy of `jdub.cmd` says `Python was not found; run without arguments to install from the Microsoft Store` instead: that is Windows' own shortcut for a Python that is not there |
 | `docker is not installed (or not on the PATH)` | The runtime program was not found | Install Docker Desktop (or Podman), or open a new terminal so that the PATH is current |
 | `docker does not answer (...)` | It is installed but not running | Start Docker Desktop (or the Podman service) and wait until it says it is running |
 | `neither docker nor podman is installed` | `JDUB_RUNTIME=auto` found neither | Install one, or name one with `--runtime` |

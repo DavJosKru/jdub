@@ -290,6 +290,9 @@ class ContractTests(unittest.TestCase):
     def test_sam_takes_every_guide_and_builds_its_page_from_them(self):
         """Every top-level guide has a name and size SAM accepts, and SAM's page has a page for each.
 
+        The page loads nothing from outside. A guide may name an address, as the apps and standards pages do for the documents they rest on,
+        and SAM marks every such link with class "ext"; only a link is allowed to leave, never a script, image, style or font.
+
         Inputs:
             None.
         Returns:
@@ -304,6 +307,7 @@ class ContractTests(unittest.TestCase):
             json.loads - parses JSON text
             self.assertIn
             self.assertNotRegex
+            re.findall - lists every pattern match
         """
         guides = sorted(p.stem for p in (self.lab.root / "docs").glob("*.md"))
         self.assertGreater(len(guides), 10)
@@ -318,7 +322,12 @@ class ContractTests(unittest.TestCase):
         for name in guides:
             self.assertIn(name, listed)
         self.assertIn("OVERVIEW", listed)
-        self.assertNotRegex(html, r'(?:src|href)\s*=\s*"https?:')
+        self.assertNotRegex(html, r'\bsrc\s*=\s*"https?:')
+        self.assertNotRegex(html, r'url\(\s*["\']?https?:|@import\s+["\']?https?:')
+        links = re.findall(r'<a\b[^>]*\bhref\s*=\s*"https?:[^>]*>', html)
+        self.assertEqual(len(re.findall(r'\bhref\s*=\s*"https?:', html)), len(links), "an address is used by something other than a link")
+        for tag in links:
+            self.assertIn('class="ext"', tag)
 
     def test_what_is_not_built_yet_is_said_in_one_line(self):
         """'open pipeline' and 'test run' end with 1 and give one error line with command and milestone.

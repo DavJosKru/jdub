@@ -28,7 +28,11 @@ FILES = [
     "tests/test_accept.py",
     "tests/test_cli.py",
     "tests/test_lint.py",
+    "tests/test_standards.py",
+    "tests/test_standards_scripts.py",
+    "tests/test_standards_pages.py",
     "tests/test_sam_contract.py",
+    "tests/test_probe.py",
     "tests/test_repo_rules.py",
     "tests/test_docs.py",
 ]

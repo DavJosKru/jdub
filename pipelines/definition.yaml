@@ -48,3 +48,4 @@ jobs:
   evidence: {use: true, stage: evidence}
   publish: {use: true, stage: release}
   verify: {use: true, stage: release}
+  offline-folder: {use: false, stage: offline-folder, reason: "it makes SAM's offline folder from SAM's image and attaches it to SAM's release; JDUB's own release job (decision 23) makes the seed and the host kit instead"}

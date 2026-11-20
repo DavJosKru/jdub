@@ -479,7 +479,7 @@ class FakeRuntime:
             self.state["polls"][cluster] = self.state["polls"].get(cluster, 0) + 1
             self.save()
             ready = not self.never_ready and self.state["polls"][cluster] > self.ready_after
-            rows = [f"{n['name']}   {'Ready' if n['state'] == 'running' and ready else 'NotReady'}   control-plane,etcd,master   1m   v1.36.6+k3s1"
+            rows = [f"{n['name']}   {'Ready' if n['state'] == 'running' and ready else 'NotReady'}   control-plane,etcd,master   1m   v1.37.2+k3s1"
                     for n in servers + self.peers(name, "agent")]
             head = [] if "--no-headers" in words else ["NAME   STATUS   ROLES   AGE   VERSION"]
             return Result(0, "\n".join(head + rows) + "\n", "")

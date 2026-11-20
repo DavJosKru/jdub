@@ -16,7 +16,7 @@ JDUB follows the rules of SAM's repository, because it is SAM's companion. The c
 
 ## The checks
 
-`./jdub lint` runs six checks, each of which can be run alone by name:
+`./jdub lint` runs seven checks, each of which can be run alone by name:
 
 | Check | Fails when |
 | --- | --- |
@@ -26,6 +26,7 @@ JDUB follows the rules of SAM's repository, because it is SAM's companion. The c
 | `docs` | a link goes nowhere, an index does not link a page, a guide's file name is not a plain name, a page does not start with `# `, or a guide for people holds a forbidden word |
 | `schemas` | a schema cannot be read or uses a keyword the checker would silently ignore, a profile or example breaks its schema, or a kind has no example |
 | `pin` | the shared pipeline differs from its pin; see [PIPELINES.md](PIPELINES.md) |
+| `standards` | a row of `docs/data` has no control, link or reason to refer to, a control id is not in NIST's catalog or was withdrawn, a link was never opened or nothing uses it, a count does not add up, or `docs/APPS.md` or `docs/STANDARDS.md` is not what the data makes; see [STANDARDS_DATA.md](STANDARDS_DATA.md). It came with decision 22, after M1 |
 
 ## Running everything
 
@@ -34,6 +35,7 @@ python3 tests/run_all.py                 every test file, one process each
 python3 -m unittest tests.test_cluster   one file
 python3 scripts/codecheck.py             docstrings and the line cap (prints codecheck: OK)
 python3 scripts/codecheck.py --write     rewrite the Calls: lists
+python3 scripts/gen_standards.py         make docs/APPS.md and docs/STANDARDS.md from docs/data (--check changes nothing)
 ruff check --select F,E9,B023 src scripts tests
 ./jdub lint
 ```

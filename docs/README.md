@@ -15,6 +15,8 @@ JDUB is built in steps called milestones, and only the first is finished. Every 
 | [Memory](MEMORY.md) | How much does JDUB use on a small laptop, and how do I measure it? |
 | [Cloud agnostic by design](CLOUD_AGNOSTIC.md) | What does it mean, and what is built of it today? |
 | [Working with SAM](WITH_SAM.md) | How does SAM's helm button find and run JDUB? |
+| [Apps by level](APPS.md) | Which programs does JDUB bring at each level, why, and which NIST, ISO and DoD items does each relate to? |
+| [Standards and FedRAMP](STANDARDS.md) | How does JDUB relate to FedRAMP and the DoD cloud levels, and what stays with me? |
 | [Credits and licences](CREDITS.md) | Which projects is JDUB built from, and under which licences? |
 | [Troubleshooting](TROUBLESHOOTING.md) | What do I check first, and what do the common failures mean? |
 | [Roadmap](ROADMAP.md) | What is built, what is next, and how is each step tested? |

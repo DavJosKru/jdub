@@ -5,13 +5,15 @@ from pathlib import Path
 
 from tests import support
 from jdub import cli, settings
+from jdub.runtime_fake import USE
 
 REPO = support.REPO
 DOCS = REPO / "docs"
 SAMS = {"JDUB_COMMAND", "JDUB_UP_ARGS", "JDUB_PIPELINE_ARGS", "JDUB_DOWN_ARGS", "JDUB_DESTROY_ARGS", "JDUB_TEST_ARGS", "JDUB_DOCS_ARGS", "JDUB_VERSION_ARGS"}
 STEPS = ("AIRGAP", "GETTING_STARTED", "INSTALLATION", "WITH_SAM")
-NO_END = {"README", "COMMANDS", "CREDITS", "ROADMAP", "TROUBLESHOOTING"}
+NO_END = {"README", "COMMANDS", "CREDITS", "ROADMAP", "TROUBLESHOOTING", "APPS", "STANDARDS"}
 SHAPE = ["What you will have at the end", "What you need first", "Steps", "If it does not work"]
+WORDS = {"nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23, "twenty-four": 24, "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27, "twenty-eight": 28, "twenty-nine": 29}
 
 
 def guides():
@@ -25,6 +27,20 @@ def guides():
         DOCS.glob
     """
     return sorted(DOCS.glob("*.md"))
+
+
+def record_roadmap():
+    """Read the design record's roadmap section.
+
+    Inputs:
+        None.
+    Returns:
+        The design record's whole text, and the part of it between the roadmap heading and the documentation plan.
+    Calls:
+        None.
+    """
+    record = (DOCS / "dev" / "EVALUATION.md").read_text(encoding="utf-8")
+    return record, record.split("## Roadmap: milestones, each with a test\n", 1)[1].split("\n## Documentation plan\n", 1)[0]
 
 
 def file_settings():
@@ -330,10 +346,10 @@ class ShapeTests(unittest.TestCase):
             self.assertTrue(all(i >= 0 for i in at), f"{name} lacks one of {SHAPE}")
             self.assertEqual(at, sorted(at), f"{name} has its parts in another order")
 
-    def test_the_memory_figures_are_not_made_up(self):
-        """Every figure of the memory guide's table says 'not measured yet'.
+    def test_the_memory_figures_name_the_run_that_measured_them(self):
+        """A figure in the memory guide is a real one: the guide names the run and says it is one computer.
 
-        The maintainers' table says the same.
+        A row without a figure says 'not measured yet'. Every figure is also in the maintainers' table, and none is a figure the stand-in runtime prints.
 
         Inputs:
             None.
@@ -341,20 +357,65 @@ class ShapeTests(unittest.TestCase):
             Nothing.
         Calls:
             self.assertGreaterEqual
+            re.search - finds a pattern in text
             self.assertIn
+            USE.values
+            re.findall - lists every pattern match
+            self.assertNotIn
+            self.assertRegex
         """
         text = (DOCS / "MEMORY.md").read_text(encoding="utf-8")
+        notes = (DOCS / "dev" / "M1.md").read_text(encoding="utf-8")
         figures = text[text.index("## The figures"):text.index("## If the cluster does not fit")]
         rows = [line for line in figures.splitlines() if line.startswith("| ") and "---" not in line and "Measured" not in line]
         self.assertGreaterEqual(len(rows), 3)
+        measured = [row for row in rows if re.search(r"\d MiB", row)]
+        self.assertGreaterEqual(len(measured), 1)
         for row in rows:
-            self.assertIn("not measured yet", row)
-        self.assertIn("not measured yet", (DOCS / "dev" / "M1.md").read_text(encoding="utf-8"))
+            if row not in measured:
+                self.assertIn("not measured yet", row)
+        made_up = {f"{value} MiB" for value in USE.values()}
+        for figure in re.findall(r"\d+(?:\.\d+)? MiB", figures):
+            self.assertIn(figure, notes, f"{figure} is not in the maintainers' table")
+            self.assertNotIn(figure, made_up, f"{figure} is a figure of the stand-in runtime")
+        self.assertIn("./jdub accept", figures)
+        self.assertRegex(figures, r"on \d{4}-\d{2}-\d{2}")
+        self.assertIn("one computer", figures)
+        self.assertIn("not measured yet", notes)
 
-    def test_what_is_not_proven_is_said_in_the_first_pages(self):
-        """The start page and the roadmap say that M1 has not run on a real Docker.
+    def test_the_first_pages_name_the_run_that_passed_and_say_it_is_one_computer(self):
+        """The notes, the start page, the readme and the roadmap name the same acceptance run by its date.
 
-        They say the acceptance run is what proves it.
+        They say what it does not show: the start page tells a reader to take 'you will see' as 'you should see' until it has passed on theirs, the readme says it is one computer, and the roadmap says a milestone is not done until its acceptance test has run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            re.search - finds a pattern in text
+            self.assertIsNotNone
+            self.assertIn
+        """
+        notes = (DOCS / "dev" / "M1.md").read_text(encoding="utf-8")
+        found = re.search(r"passed on a real Docker on (\d{4}-\d{2}-\d{2})", notes)
+        self.assertIsNotNone(found)
+        date = found.group(1)
+        start = (DOCS / "GETTING_STARTED.md").read_text(encoding="utf-8")
+        roadmap = (DOCS / "ROADMAP.md").read_text(encoding="utf-8")
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        for name, page in (("the start page", start), ("the roadmap", roadmap), ("the readme", readme)):
+            self.assertIn(date, page, f"{name} does not name the run of {date}")
+        self.assertIn("./jdub accept", start)
+        self.assertIn("Until it has passed on yours", start)
+        self.assertIn("**Accepted**", roadmap)
+        self.assertIn("A milestone is not done until its acceptance test has run", roadmap)
+        self.assertIn("one computer", readme)
+
+    def test_the_windows_pages_say_what_a_double_click_on_the_batch_file_does(self):
+        """Four pages say that jdub.cmd wants a terminal, and what a double-click on it does.
+
+        The pages are the readme, the start page, the installation page and the troubleshooting page. A double-click gives jdub.cmd no command, so it lists the commands and waits for a key. A person who did that and saw a window close needs to find the reason on the first page they read.
 
         Inputs:
             None.
@@ -363,12 +424,16 @@ class ShapeTests(unittest.TestCase):
         Calls:
             self.assertIn
         """
-        start = (DOCS / "GETTING_STARTED.md").read_text(encoding="utf-8")
-        self.assertIn("has not yet been run on a real Docker", start)
-        self.assertIn("./jdub accept", start)
-        roadmap = (DOCS / "ROADMAP.md").read_text(encoding="utf-8")
-        self.assertIn("**Not accepted**", roadmap)
-        self.assertIn("A milestone is not done until its acceptance test has run", roadmap)
+        pages = {
+            "the readme": REPO / "README.md",
+            "the start page": DOCS / "GETTING_STARTED.md",
+            "the installation page": DOCS / "INSTALLATION.md",
+            "the troubleshooting page": DOCS / "TROUBLESHOOTING.md",
+        }
+        for name, path in pages.items():
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("double-click", text, f"{name} does not say what a double-click on jdub.cmd does")
+            self.assertIn("jdub.cmd", text)
 
     def test_the_guides_for_people_leave_out_the_maintainers_words(self):
         """No guide for people names a source folder, a build step or the maintainers' notes.
@@ -412,6 +477,69 @@ class ShapeTests(unittest.TestCase):
         for title, name, _ in rows:
             first = (DOCS / name).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first, f"# {title}", name)
+
+
+class PlanTests(unittest.TestCase):
+    """The plan is said the same way in every place that says it, and the counts in words are the counts of things."""
+
+    def test_the_user_roadmap_and_the_design_record_list_the_same_milestones_in_order(self):
+        """The table of each, the figure of the record and the list of tests name the same milestones.
+
+        A milestone such as M1b, M1c or M1d sits between two numbers, so the order is by number and then by the letter. M0 has no test line, because it only settles the questions.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            record_roadmap - Read the design record's roadmap section.
+            re.findall - lists every pattern match
+            self.assertEqual
+        """
+        _, section = record_roadmap()
+        roadmap = (DOCS / "ROADMAP.md").read_text(encoding="utf-8")
+        in_record = re.findall(r"^\| (M\d+[bcd]?) \|", section, re.M)
+        in_table = re.findall(r"^\| (M\d+[bcd]?) \|", roadmap.split("## What each one will test")[0], re.M)
+        in_tests = re.findall(r"^- \*\*(M\d+[bcd]?)\*\*", roadmap, re.M)
+        in_figure = re.findall(r'\b(M\d+[bcd]?)\["', section)
+        order = sorted(in_record, key=lambda m: (int(m[1:].rstrip("bcd")), m[-1] if m[-1] in "bcd" else ""))
+        self.assertEqual(in_record, order)
+        self.assertEqual(in_table, in_record)
+        self.assertEqual(in_tests, [m for m in in_record if m != "M0"])
+        self.assertEqual(sorted(set(in_figure)), sorted(in_record))
+
+    def test_the_counts_said_in_words_are_the_counts_of_the_milestones_and_decisions(self):
+        """The counts said in words match what they count: milestones, decisions and the table of changes.
+
+        The readme and the roadmap say how many milestones, the figure says it in digits and the index says how many decisions. The decisions run from 1 with no gap, and so does the table of changes.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            record_roadmap - Read the design record's roadmap section.
+            re.findall - lists every pattern match
+            re.search - finds a pattern in text
+            self.assertEqual
+        """
+        record, section = record_roadmap()
+        milestones = len(re.findall(r"^\| (M\d+[bcd]?) \|", section, re.M))
+        for path in (REPO / "README.md", DOCS / "ROADMAP.md"):
+            said = re.search(r"built in (\w+) milestones", path.read_text(encoding="utf-8"))
+            self.assertEqual(WORDS[said.group(1)], milestones, path.name)
+        caption = re.search(r"\*Figure: roadmap . (\d+) milestones", record)
+        self.assertEqual(int(caption.group(1)), milestones)
+        decisions = []
+        for first, second in re.findall(r"^## Decisions? (\d+)(?: and (\d+))?:", record, re.M):
+            decisions += [int(first)] + ([int(second)] if second else [])
+        self.assertEqual(decisions, list(range(1, len(decisions) + 1)))
+        index = (DOCS / "dev" / "README.md").read_text(encoding="utf-8")
+        said = re.search(r"the (\w+(?:-\w+)?) decisions", index)
+        self.assertEqual(WORDS[said.group(1)], len(decisions))
+        changes = record.split("## What I would change\n", 1)[1].split("\n## ", 1)[0]
+        numbers = [int(n) for n in re.findall(r"^\| (\d+) \|", changes, re.M)]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ JDUB is short for "just works". It makes a Kubernetes cluster on your own comput
 
 ## Where JDUB stands today
 
-JDUB is built in steps called milestones (see the [Roadmap](ROADMAP.md)). The first one, M1, is built: one command makes a cluster of one node or of three on your computer, and another checks that it works. That step has been tested against a stand-in for Docker and **has not yet been run on a real Docker**. The command `./jdub accept` is the run that proves it on your computer. Until it has passed on yours, read every "you will see" below as "you should see".
+JDUB is built in steps called milestones (see the [Roadmap](ROADMAP.md)). The first one, M1, is built: one command makes a cluster of one node or of three on your computer, and another checks that it works. That step passed its acceptance run on a real Docker on 2026-11-15 (inside WSL 2 on Windows). The command `./jdub accept` is the run that proves it on your computer. Until it has passed on yours, read every "you will see" below as "you should see".
 
 ## What you will have at the end
 
@@ -19,7 +19,7 @@ A Kubernetes cluster of one node (k3s, running in a container), with three small
 
 ## Steps
 
-Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this page says `./jdub`.
+Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this page says `./jdub`, in Command Prompt or PowerShell: a double-click gives `jdub.cmd` no command, so it only lists the commands, waits for a key and closes.
 
 1. Fetch what a cluster is made from, once. This is the only step that uses the internet.
 

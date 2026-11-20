@@ -191,7 +191,7 @@ class HelperTests(Base):
             lint.config(self.cfg)
 
     def test_the_checks_come_in_a_fixed_order(self):
-        """The six checks have the names the guides use, in the order they run.
+        """The seven checks have the names the guides use, in the order they run.
 
         Inputs:
             None.
@@ -201,7 +201,7 @@ class HelperTests(Base):
             self.assertEqual
             lint.checks
         """
-        self.assertEqual(list(lint.checks()), ["neutral", "airgap", "names", "docs", "schemas", "pin"])
+        self.assertEqual(list(lint.checks()), ["neutral", "airgap", "names", "docs", "schemas", "pin", "standards"])
 
     def test_run_shows_one_line_for_each_check_and_a_verdict(self):
         """A clean repository gives ok lines and 'lint: OK'; a problem gives FAIL, the problem and a count.
@@ -248,7 +248,7 @@ class HelperTests(Base):
         with self.assertRaises(JdubError) as caught:
             lint.run(self.cfg, ["names", "nope"], lines.append)
         self.assertIn("there is no check called nope", str(caught.exception))
-        self.assertIn("neutral, airgap, names, docs, schemas, pin", str(caught.exception))
+        self.assertIn("neutral, airgap, names, docs, schemas, pin, standards", str(caught.exception))
 
     def test_the_command_line_runs_it(self):
         """'jdub lint' exits 0 on a clean copy, and 1 when a check finds something.

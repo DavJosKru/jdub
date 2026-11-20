@@ -84,7 +84,7 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(all(saved.entry(k)["digest"].startswith("sha256:") for k in saved.keys()))
         self.assertEqual(saved.file("k3s-airgap")["sha256"]["amd64"], hashlib.sha256(FAKE_AIRGAP).hexdigest())
         self.assertEqual(manifest["images"]["k3s"]["digest"], saved.entry("k3s")["digest"])
-        self.assertIn("pulling docker.io/rancher/k3s:v1.36.6-k3s1", lines)
+        self.assertIn("pulling " + saved.image("k3s"), lines)
         self.assertTrue(any(l.startswith("recorded the digest of k3s: sha256:") for l in lines))
         self.assertTrue(lines[-1].startswith(f"the seed is in {out}"))
 
@@ -229,6 +229,7 @@ class BuildTests(unittest.TestCase):
         Calls:
             fake_download
             build - Build a seed in a lab and keep the lines shown.
+            Lock.read
             self.assertEqual
         """
         self.lab.cfg.values["JDUB_ARCH"] = "arm64"
@@ -238,8 +239,9 @@ class BuildTests(unittest.TestCase):
             asked.append(url)
             return fake_download(url, dest, emit)
         build(self.lab, self.rt, note)
-        self.assertEqual(asked, ["https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/sha256sum-arm64.txt",
-                                 "https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/k3s-airgap-images-arm64.tar.zst"])
+        release = Lock.read(self.lab.cfg).file("k3s-airgap")["release"].replace("+", "%2B")
+        self.assertEqual(asked, [f"https://github.com/k3s-io/k3s/releases/download/{release}/sha256sum-arm64.txt",
+                                 f"https://github.com/k3s-io/k3s/releases/download/{release}/k3s-airgap-images-arm64.tar.zst"])
 
 
 class DownloadTests(unittest.TestCase):
@@ -431,7 +433,7 @@ class StatusTests(unittest.TestCase):
         with self.assertRaises(JdubError) as caught:
             seed.require(self.lab.cfg, rt, lock, ["k3s", "registry"])
         text = str(caught.exception)
-        for part in ("docker.io/rancher/k3s:v1.36.6-k3s1", "docker.io/library/registry:2.8.3", ARCHIVE, "never downloads", "jdub seed build", "jdub seed load FOLDER"):
+        for part in (lock.image("k3s"), lock.image("registry"), ARCHIVE, "never downloads", "jdub seed build", "jdub seed load FOLDER"):
             self.assertIn(part, text)
 
     def test_complete_machine(self):
@@ -477,7 +479,7 @@ class StatusTests(unittest.TestCase):
         with self.assertRaises(JdubError) as caught:
             seed.require(self.lab.cfg, rt, lock, ["k3s"])
         self.assertIn(f"the k3s system images ({ARCHIVE})", str(caught.exception))
-        self.assertNotIn("docker.io/rancher/k3s:v1.36.6-k3s1,", str(caught.exception))
+        self.assertNotIn(lock.image("k3s") + ",", str(caught.exception))
 
     def test_only_what_is_needed_is_required(self):
         """An image the cluster does not use does not stop it.

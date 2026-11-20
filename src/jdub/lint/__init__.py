@@ -99,8 +99,8 @@ def checks() -> Dict[str, Callable[[Settings], List[str]]]:
     Calls:
         None.
     """
-    from jdub.lint import airgap, docs, names, neutral, pin, schemas
-    return {m.NAME: m.check for m in (neutral, airgap, names, docs, schemas, pin)}
+    from jdub.lint import airgap, docs, names, neutral, pin, schemas, standards
+    return {m.NAME: m.check for m in (neutral, airgap, names, docs, schemas, pin, standards)}
 
 
 def run(cfg: Settings, wanted: Sequence[str], emit: Callable[[str], None]) -> int:

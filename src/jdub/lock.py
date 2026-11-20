@@ -82,7 +82,7 @@ class Lock:
         Inputs:
             key: the image's key.
         Returns:
-            For example docker.io/rancher/k3s:v1.36.6-k3s1.
+            For example docker.io/rancher/k3s:v1.37.2-k3s1.
         Calls:
             self.entry - Give the lock's entry for one image.
         """

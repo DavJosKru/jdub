@@ -446,7 +446,7 @@ class CliRuntime:
         """Say whether an image is on this machine.
 
         Inputs:
-            ref: the image, such as rancher/k3s:v1.36.6-k3s1.
+            ref: the image, such as rancher/k3s:v1.37.2-k3s1.
         Returns:
             True when it is.
         Calls:

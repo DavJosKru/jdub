@@ -25,6 +25,10 @@ These are the projects' own images, taken as shipped and pinned by digest. JDUB 
 | Docker Desktop | The usual way to get Docker on Windows and macOS | Not open source. Its terms ask larger companies for a paid plan; read them before you rely on it. Podman is the open-source way |
 | Python | JDUB is plain Python and uses only its standard library | The Python Software Foundation licence |
 
+## The pages on apps and standards
+
+The [apps by level](APPS.md) and [standards and FedRAMP](STANDARDS.md) pages name every program JDUB will bring, with its licence and its documentation, and every standard they relate to, with the day its page was opened. They were written by hand from the design record and from those pages, and a check looks at their form (a control that exists, a link that was opened) and not at whether a statement is true. A wrong licence or a wrong mapping there is a bug too.
+
 ## Why only open source
 
 JDUB asks for nothing first: no licence key, no account, no seat count, and no connection. A component that needs any of those cannot be part of it. The design record explains the rule and what it costs.

@@ -243,29 +243,168 @@ class WrapperTests(unittest.TestCase):
         self.assertIn("JDUB_ROOT=${JDUB_ROOT:-$root}", text)
         self.assertIn("exec", text)
 
-    def test_the_batch_file_has_windows_line_ends_and_returns_the_exit_code_outside_brackets(self):
-        """Every line ends with CR LF, and the exit code is handed on by lines of their own.
+    def batch_lines(self):
+        """Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
 
-        %errorlevel% inside brackets would be read too early.
+        Inputs:
+            None.
+        Returns:
+            The lines of the file, without their line ends.
+        Calls:
+            self.assertEqual
+        """
+        data = (REPO / "jdub.cmd").read_bytes()
+        self.assertEqual(data.count(b"\r\n"), data.count(b"\n"), "a line of jdub.cmd does not end with CR LF")
+        self.assertEqual(data.count(b"\r"), data.count(b"\r\n"), "jdub.cmd has a carriage return that is not part of a line end")
+        return data.decode("ascii").splitlines()
+
+    def test_the_batch_file_keeps_the_exit_code_of_the_run_and_has_no_brackets(self):
+        """The exit code is saved by the line right after each run, and one last line ends the file with it.
+
+        %errorlevel% inside brackets would be read too early, and any line between the run and the
+        saving would change it.
 
         Inputs:
             None.
         Returns:
             Nothing.
         Calls:
-            self.assertEqual
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
             self.assertFalse
+            self.assertEqual
             self.assertIn
         """
-        data = (REPO / "jdub.cmd").read_bytes()
-        self.assertEqual(data.count(b"\r\n"), data.count(b"\n"), "a line of jdub.cmd does not end with CR LF")
-        lines = data.decode("utf-8").splitlines()
-        self.assertEqual([l for l in lines if "errorlevel" in l].count("exit /b %errorlevel%"), 2)
+        lines = self.batch_lines()
         self.assertFalse([l for l in lines if l.rstrip().endswith("(") or l.strip() == ")"], "a bracketed block hides %errorlevel% from the line after it")
+        reads = [n for n, l in enumerate(lines) if "%errorlevel%" in l]
+        self.assertEqual([lines[n] for n in reads], ['set "code=%errorlevel%"', 'set "code=%errorlevel%"'])
+        for n in reads:
+            self.assertIn("-m jdub", lines[n - 1], "the exit code must be saved by the line right after the run")
+        self.assertEqual([l for l in lines if l.startswith("exit")], ["exit /b %code%"])
         text = "\n".join(lines)
-        self.assertIn("-m jdub", text)
+        self.assertIn("%python% -m jdub %*", text)
         self.assertIn("%root%\\src", text)
         self.assertIn("if not defined JDUB_ROOT", text)
+
+    def test_the_batch_file_never_closes_the_terminal_it_was_started_from(self):
+        """Every exit is `exit /b`: a plain `exit` closes the window of a person who typed jdub.cmd in it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            self.assertEqual
+            re.search - finds a pattern in text
+        """
+        lines = [l for l in self.batch_lines() if not l.startswith("rem ")]
+        self.assertEqual([l for l in lines if re.search(r"\bexit\b", l) and not re.search(r"\bexit\s+/b\b", l)], [])
+
+    def test_the_batch_file_never_tests_a_code_with_if_errorlevel(self):
+        """`if errorlevel` is never used: a program that fails with -1 passes `if not errorlevel 1`.
+
+        wsl answers -1 when something is wrong, and the first run of the Windows probe on 2026-11-15 took that for success.
+        Codes are saved as text on the line after the run and passed on or compared as text.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            self.assertEqual
+            re.search - finds a pattern in text
+        """
+        lines = [l for l in self.batch_lines() if not l.startswith("rem ")]
+        self.assertEqual([l for l in lines if re.search(r"(?i)\bif\s+(not\s+)?errorlevel\b", l)], [])
+
+    def test_the_batch_file_waits_for_a_key_only_when_it_was_given_no_command(self):
+        """A double-click gives no command and gets the list of commands and a wait; a command never waits.
+
+        SAM runs jdub.cmd with a command and reads its exit code, so a wait there would hang it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            self.assertEqual
+            re.search - finds a pattern in text
+            self.assertLess
+        """
+        lines = [l for l in self.batch_lines() if not l.startswith("rem ")]
+        self.assertEqual([l for l in lines if re.search(r"\bpause\b", l)], ["if defined wait pause >nul"])
+        self.assertEqual([l for l in lines if l.startswith('set "wait=') or l.startswith('if "%~1"')], ['set "wait="', 'if "%~1"=="" set "wait=1"'])
+        self.assertEqual([l for l in lines if "defined wait" in l], ["if defined wait echo.", "if defined wait echo Press any key to close this window.", "if defined wait pause >nul"])
+        self.assertLess(lines.index('if "%~1"=="" set "wait=1"'), lines.index('py -3 -c "import sys" >nul 2>nul && goto usepy'))
+        self.assertLess(lines.index('if "%wait%"=="1" goto help'), lines.index("%python% -m jdub %*"))
+        self.assertLess(lines.index("%python% -m jdub %*"), lines.index(":help"))
+
+    def test_every_jump_of_the_batch_file_lands_on_a_label_and_every_label_is_jumped_to(self):
+        """A jump to a label that is not there, or a label that nothing jumps to, is a mistake in the flow.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            re.search - finds a pattern in text
+            self.assertEqual
+        """
+        lines = [l for l in self.batch_lines() if not l.startswith("rem ")]
+        labels = [l[1:] for l in lines if l.startswith(":")]
+        found = [re.search(r"\bgoto\s+(\S+)", l) for l in lines]
+        jumps = {m.group(1) for m in found if m}
+        self.assertEqual(len(labels), len(set(labels)), "a label appears twice")
+        self.assertEqual(sorted(jumps), sorted(labels))
+
+    def test_python_is_looked_for_by_running_it_because_windows_has_a_shortcut_that_is_not_python(self):
+        """Python is looked for by running `py -3` and then `python`, never by searching for a file.
+
+        The file never uses `where`. A Windows with no Python still has a `python` shortcut that opens the Microsoft Store. `where python` finds it and a run of it prints
+        'Python was not found; run without arguments to install from the Microsoft Store', which is what a real Windows showed on 2026-11-15.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            self.assertEqual
+        """
+        lines = [l for l in self.batch_lines() if not l.startswith("rem ")]
+        self.assertEqual([l for l in lines if l.startswith("where ")], [])
+        first = 'py -3 -c "import sys" >nul 2>nul && goto usepy'
+        second = 'python -c "import sys" >nul 2>nul && goto usepython'
+        self.assertEqual(lines.index(second), lines.index(first) + 1)
+        self.assertEqual([l for l in lines if "-c " in l], [first, second])
+
+    def test_a_missing_python_is_said_on_the_error_output_and_ends_with_code_1(self):
+        """All three lines of the message go to the error output, and the code that follows is 1.
+
+        The message follows the two runs that look for Python, so it is reached only when neither worked. It names the Microsoft Store shortcut.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.batch_lines - Read jdub.cmd as ASCII text, after checking that every line of it ends with CR LF.
+            self.assertEqual
+            self.assertTrue
+            self.assertIn
+        """
+        lines = self.batch_lines()
+        said = [n for n, l in enumerate(lines) if l.startswith("echo jdub: Python 3.10 or newer is needed")]
+        self.assertEqual(len(said), 1)
+        n = said[0]
+        self.assertEqual(lines[n - 1], 'python -c "import sys" >nul 2>nul && goto usepython')
+        self.assertTrue(all(l.endswith(" 1>&2") for l in lines[n:n + 3]))
+        self.assertIn("Microsoft Store", lines[n + 2])
+        self.assertEqual(lines[n + 3:n + 5], ['set "code=1"', "goto finish"])
 
     def test_the_repository_says_how_lines_end(self):
         """.gitattributes gives LF for everything, CRLF for the batch files, and leaves the archives alone.
