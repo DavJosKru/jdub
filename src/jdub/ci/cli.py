@@ -5,12 +5,12 @@ import os
 from typing import Callable, List, Mapping, Optional
 
 from jdub import JdubError, yamlish
-from jdub.ci import export, pin, run, table, tools
+from jdub.ci import export, neuvector, pin, run, table, tools
 from jdub.ci import jobs as checks
 from jdub.ci.table import Job
 from jdub.settings import Settings
 
-ACTIONS = ("list", "tools", "pin", "job", "pipeline", "gate", "status", "export", "check")
+ACTIONS = ("list", "tools", "pin", "job", "pipeline", "gate", "status", "export", "check", "scan")
 
 
 def every_job(cfg: Settings) -> List[Job]:
@@ -121,8 +121,8 @@ def execute(cfg: Settings, action: str, names: List[str], everything: bool, chec
 
     Inputs:
         cfg: the settings.
-        action: list, tools, pin, job, pipeline, gate, status, export or check.
-        names: job: the one job; pipeline: only these jobs; tools and pin: only these tools; export: the forges.
+        action: list, tools, pin, job, pipeline, gate, status, export, check or scan.
+        names: job: the one job; pipeline: only these jobs; tools and pin: only these tools; export: the forges; scan: the images of the engine to scan.
         everything: for list, also the jobs JDUB does not run.
         check: for export, write nothing and say whether the files are up to date.
         emit: shows a line.
@@ -139,6 +139,7 @@ def execute(cfg: Settings, action: str, names: List[str], everything: bool, chec
         tools.install - Install the tools that are named.
         wanted_tools - Name the tools that the jobs which run need.
         checks.definition
+        neuvector.scan_images
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         run.run_job - Run one job: show what it says, keep it in ci-out/logs, and write its result to ci-out/pipeline.
         find - Find a job that runs, or say why it does not.
@@ -163,6 +164,8 @@ def execute(cfg: Settings, action: str, names: List[str], everything: bool, chec
         return tools.install(cfg, names or wanted_tools(cfg, env), ctx.env, emit)
     if action == "check":
         return checks.definition(ctx)
+    if action == "scan":
+        return neuvector.scan_images(ctx, names)
     if action == "job":
         if len(names) != 1:
             raise JdubError("name one job: jdub ci job NAME (jdub ci list shows them)")

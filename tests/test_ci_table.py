@@ -27,7 +27,7 @@ class TableTests(unittest.TestCase):
         self.pipe = table.load(self.cfg)
 
     def test_the_shared_file_is_read_whole(self):
-        """The shared file gives its stages and its forty jobs, each with a mode that exists.
+        """The shared file gives its stages and its forty-one jobs, each with a mode that exists.
 
         Inputs:
             None.
@@ -39,7 +39,7 @@ class TableTests(unittest.TestCase):
             self.assertIn
         """
         settings, jobs = table.parse((self.cfg.root / "pipelines" / "shared" / "pipeline.env").read_text(encoding="utf-8"))
-        self.assertEqual(len(jobs), 40)
+        self.assertEqual(len(jobs), 41)
         self.assertEqual(settings["PIPELINE_STAGES"].split()[:3], [".pre", "compliance-check", "build"])
         for job in jobs:
             self.assertIn(job.mode, table.MODES, job.name)

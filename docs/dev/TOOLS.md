@@ -92,7 +92,7 @@ The Nuclei job (`src/jdub/ci/e2e.py`) scans the API of the nodes and the image r
 
 ## NeuVector's scanner
 
-The `neuvector` job (`src/jdub/ci/neuvector.py`) runs only when a run asks for images. It does not use the tools folder: the scanner is the image `docker.io/neuvector/scanner:latest`, and the job pulls it, or loads the file that `NEUVECTOR_SCANNER_ARCHIVE` names on a computer with no internet. The image is named by tag and not by digest on purpose, because the vulnerability database is inside it and a pinned digest would be an old database; the job records the image id and date it ran. A computer with no internet therefore needs that archive made once on a computer that has it (`docker pull` and `docker save`); a release does not carry it yet.
+The `neuvector` job (`src/jdub/ci/neuvector.py`) runs only when a run asks for images. It does not use the tools folder: the scanner is the image `docker.io/neuvector/scanner:latest`, and the job pulls it, or loads the file that `NEUVECTOR_SCANNER_ARCHIVE` names on a computer with no internet. The image is named by tag and not by digest on purpose, because the vulnerability database is inside it and a pinned digest would be an old database; the job records the image id and date it ran. A computer with no internet therefore needs that archive made once on a computer that has it (`docker pull` and `docker save`); a release does not carry it yet. The command `jdub ci scan IMAGE...` uses the same scanner and the same two settings, for the images that SAM's pipeline builds.
 
 ## What is not built yet
 

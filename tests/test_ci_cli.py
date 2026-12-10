@@ -137,7 +137,7 @@ class CiCommandTests(unittest.TestCase):
         self.assertFalse((self.lab.root / "ci-out").exists())
 
     def test_list_all_adds_the_jobs_jdub_does_not_run_and_the_reason_for_each(self):
-        """The twenty-six other jobs of the shared file follow, each with the reason the definition gives.
+        """The twenty-seven other jobs of the shared file follow, each with the reason the definition gives.
 
         Inputs:
             None.
@@ -153,7 +153,7 @@ class CiCommandTests(unittest.TestCase):
         lines = out.splitlines()
         self.assertEqual((code, err), (0, ""))
         later = lines[lines.index("jobs of the shared pipeline that JDUB does not run, and why:") + 1:]
-        self.assertEqual(len(later), 26)
+        self.assertEqual(len(later), 27)
         self.assertTrue(all(line.startswith("  ") and ": " in line for line in later))
         self.assertIn("  hadolint: JDUB has no Dockerfile", "\n".join(later))
 
@@ -196,6 +196,24 @@ class CiCommandTests(unittest.TestCase):
             code, out, err = self.lab.cli(*words)
             self.assertEqual(code, 1, words)
             self.assertIn("name one job: jdub ci job NAME", err)
+
+    def test_scan_wants_images_and_is_one_of_the_actions_of_the_parser(self):
+        """With no image, jdub ci scan says how to ask; the parser knows the action without a job or flag.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.lab.cli - Run one jdub command in this process, as the command line would, and give what came of it.
+            self.assertEqual
+            self.assertIn
+        """
+        code, out, err = self.lab.cli("ci", "scan")
+        self.assertEqual(code, 1)
+        self.assertIn("name the images to scan: jdub ci scan IMAGE...", err)
+        code, out, err = self.lab.cli("ci", "--help")
+        self.assertIn("scan IMAGE...", out)
 
     def test_an_action_that_does_not_exist_is_refused_by_the_parser(self):
         """The parser lists the actions there are and the command ends with exit code 2.

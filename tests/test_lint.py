@@ -12,7 +12,7 @@ from jdub.lint import airgap, docs, names, neutral, pin, schemas
 BANNED = ["Big" + " Bang", "Big" + "Bang", "big" + "bang", "twist" + "cli", "Twist" + "lock", "Prisma" + " Cloud", "prisma" + "cloud"]
 # The other AI assistants and coding agents, written in pieces so that this file does not hold them either.
 ASSISTANTS = ["Clau" + "de", "Anthro" + "pic", "Open" + "Code", "open" + "code", "Open" + "AI", "Chat" + "GPT", "chat" + " gpt", "Co" + "pilot",
-              "co" + "-pilot", "Gem" + "ini", "Co" + "dex"]
+              "co" + "-pilot", "Gem" + "ini", "Co" + "dex", "As" + "Decided", "as" + "decided", "One" + "Dev", "Let" + "ta", "Deep" + "Seek"]
 
 
 def plant(lab, rel, text):
@@ -603,7 +603,8 @@ class NamesTests(Base):
             names.check
         """
         plant(self.lab, "docs/x.md", "# x\n\nopen code review, the open air, a decoded text, an autopilot, a pilot study, a code explorer, "
-              "a gem in the sand, cod and chips, a chat with a friend, a co-operative\n")
+              "a gem in the sand, cod and chips, a chat with a friend, a co-operative, as decided in the meeting, one developer, someone develops it, "
+              "a letter a day, deep seek and find\n")
         self.assertEqual(names.check(self.cfg), [])
 
     def test_bb_core_is_the_way_to_write_it(self):

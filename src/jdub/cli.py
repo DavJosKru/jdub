@@ -541,10 +541,11 @@ def make_parser() -> argparse.ArgumentParser:
     named("accept", "run the acceptance of this milestone on this computer", cluster=False).add_argument("--keep", action="store_true", help="leave the last cluster running")
     named("lint", "check JDUB's own files", cluster=False).add_argument("names", nargs="*", help="which checks (default: all)")
     pipe = named("ci", "run JDUB's own pipeline (the checks that run on a forge) on this computer", cluster=False)
-    pipe.add_argument("action", choices=["list", "tools", "pin", "job", "pipeline", "gate", "status", "export", "check"],
+    pipe.add_argument("action", choices=["list", "tools", "pin", "job", "pipeline", "gate", "status", "export", "check", "scan"],
                       help="list: the jobs; tools: put the tools here; pin: look up the newest release of each tool and write the lock files (with internet); job NAME: one job; "
-                      "pipeline: all of them; gate: judge the results; status: the last run; export: write the forge files; check: is the definition sound")
-    pipe.add_argument("names", nargs="*", help="job: the job; pipeline: only these jobs; tools and pin: only these tools; export: github, gitea, gitlab or all")
+                      "pipeline: all of them; gate: judge the results; status: the last run; export: write the forge files; check: is the definition sound; "
+                      "scan IMAGE...: scan images that Docker has with NeuVector's scanner (SAM's pipeline does this for the image it builds)")
+    pipe.add_argument("names", nargs="*", help="job: the job; pipeline: only these jobs; tools and pin: only these tools; export: github, gitea, gitlab or all; scan: the images")
     pipe.add_argument("--all", action="store_true", help="for list: also the jobs JDUB does not run, and why")
     pipe.add_argument("--check", action="store_true", help="for export: write nothing, and say whether the files are up to date")
     pipe.add_argument("--image", action="store_true", help="for job, pipeline, list and status: also the jobs that scan the images of a release (they need Docker and a network)")

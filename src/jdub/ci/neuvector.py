@@ -1,9 +1,12 @@
 """The job neuvector: the images that a release carries, scanned with NeuVector's scanner before the release is made.
 
 The images are the ones bundles/lock.json pins (k3s, the registry, Garage and CoreDNS) and the system images in the k3s file it names. The scanner reads each image
-from a registry that lives for the scan only, on a network of its own: the scanner stops itself after 20 minutes, which these small images do not need, and it never
-gets the Docker socket. SAM's image is too big for the scanner and is scanned with Grype instead (docs/dev/PIPELINES.md). The job leaves ci-out/neuvector.json (what
-was scanned, with which scanner, and what was found) and one report for each image in ci-out/neuvector/. It runs only when a run asks for images (--image).
+from a registry that lives for the scan only, on a network of its own: the scanner stops itself after 20 minutes, and it never gets the Docker socket (an image handed
+over through the socket has to be exported first, and that export used up 14 of the 20 minutes for an image of 8 GB). The job leaves ci-out/neuvector.json (what was
+scanned, with which scanner, and what was found) and one report for each image in ci-out/neuvector/. It runs only when a run asks for images (--image).
+
+The same code scans images that the engine has already and that are named on the command line (jdub ci scan IMAGE...): SAM's pipeline calls it for the image it has
+just built (its job neuvector-scan), through the same registry of the scan.
 """
 from __future__ import annotations
 
@@ -32,6 +35,9 @@ UNKNOWN = "unknown"                     # a vulnerability whose severity the sca
 WIDTH = {"critical": 8, "high": 4, "medium": 6, "low": 3}
 PUSH_TRIES = 5
 NOTE = "NeuVector's findings are listed here, not judged: which of them stop a release is the policy of decision 13 (milestone M8)."
+NOTE_NAMED = "NeuVector's findings are listed here, not judged: the gate of the pipeline that built the image says which findings stop a release."
+SOURCE = "bundles/lock.json and the k3s file it names"
+SOURCE_NAMED = "images of the engine, named on the command line"
 
 
 @dataclass
@@ -178,6 +184,7 @@ class Scan:
         self.home = Path(ctx.env["CI_HOME"])
         self.work = self.home
         self.scanner, self.made = "", ""
+        self.source, self.note = SOURCE, NOTE
         self.port = ""
         self.tags: List[str] = []
         self.images: List[Image] = []
@@ -472,6 +479,92 @@ class Scan:
         image.seconds = round(time.monotonic() - began, 1)
         self.keep(image)
 
+    def prepare(self) -> None:
+        """Make the folder to work in, and clear the reports that an earlier scan left.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing. The folder is made in CI_HOME. ci-out/neuvector.json is removed and ci-out/neuvector/ is made empty, so that a scan which does not finish never
+            leaves an old report that looks like its own.
+        Calls:
+            self.home.mkdir
+            Path - builds a filesystem path
+            tempfile.mkdtemp - makes a temporary folder
+            shutil.rmtree - deletes a folder tree
+        """
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.work = Path(tempfile.mkdtemp(prefix="neuvector-", dir=self.home))
+        (self.ctx.out / "neuvector.json").unlink(missing_ok=True)
+        shutil.rmtree(self.ctx.out / "neuvector", ignore_errors=True)
+        (self.ctx.out / "neuvector").mkdir(parents=True, exist_ok=True)
+
+    def named(self, names: List[str]) -> None:
+        """Add the images of the engine that were named on the command line.
+
+        Inputs:
+            names: their names, as the engine knows them.
+        Returns:
+            Nothing. An image that the engine does not have is kept with its error, and is not scanned.
+        Calls:
+            Image - One image to scan, where it came from, and what came of the scan.
+            self.images.append
+            self.ask - Ask the engine something and keep its answer to itself.
+        """
+        for name in names:
+            image = Image(name, "named", source="the image of the engine that was named on the command line")
+            self.images.append(image)
+            if self.ask("image", "inspect", "--format", "{{.Id}}", name)[0]:
+                image.error = "is not in the engine: build it, or load it with docker load, and give its name as the engine knows it"
+
+    def registry_image(self, lock: Lock) -> bool:
+        """Make sure the engine has the registry image of the lock, for a scan of other images.
+
+        It is pulled by its digest; when the pull fails the copy the engine has is used.
+
+        Inputs:
+            lock: bundles/lock.json.
+        Returns:
+            True when the engine has it. False after saying that it has not (a computer with no network loads it first, as it loads the scanner).
+        Calls:
+            self.ctx.emit
+            self.engine - Start the engine with arguments and show what it says.
+            self.ask - Ask the engine something and keep its answer to itself.
+        """
+        if "registry" not in lock.keys():
+            self.ctx.emit("ci: bundles/lock.json has no registry image, which the scan needs")
+            return False
+        ref, pull = lock.image("registry"), lock.pull_ref("registry")
+        if self.engine("pull", pull) == 0:
+            return pull == ref or self.engine("tag", pull, ref) == 0
+        if self.ask("image", "inspect", "--format", "{{.Id}}", ref)[0] == 0:
+            return True
+        self.ctx.emit(f"ci: the registry image {ref} could not be pulled, and the engine has no copy (a computer with no network loads it first: docker load)")
+        return False
+
+    def run(self, lock: Lock) -> int:
+        """Start the registry of the scan, scan every image that has no error yet, and write the report.
+
+        Inputs:
+            lock: bundles/lock.json (its registry image is the one that runs).
+        Returns:
+            What finish says: 0 when every image was scanned, otherwise 1.
+        Calls:
+            self.registry_up - Start the registry of the scan, on a network of its own.
+            self.ctx.emit
+            self.scan_image - Scan one image through the registry of the scan, and keep its report.
+            self.finish - Write ci-out/neuvector.json, show what was found, and say how the job went.
+        """
+        todo = [image for image in self.images if not image.error]
+        up = bool(todo) and self.registry_up(lock)
+        for number, image in enumerate(todo, 1):
+            if up:
+                self.ctx.emit(f"neuvector: scanning {number} of {len(todo)}: {image.ref}")
+                self.scan_image(image)
+            else:
+                image.error = "was not scanned: the registry of the scan did not start"
+        return self.finish()
+
     def finish(self) -> int:
         """Write ci-out/neuvector.json, show what was found, and say how the job went.
 
@@ -489,8 +582,8 @@ class Scan:
         totals = {level: sum(i.counts.get(level, 0) for i in done) for level in (*LEVELS, UNKNOWN)}
         identity, _, created = self.made.partition(" ")
         record = {"job": "neuvector", "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "scanner": {"image": self.scanner, "id": identity, "created": created}, "source": "bundles/lock.json and the k3s file it names",
-                  "complete": bool(done) and not failed, "totals": totals, "note": NOTE, "images": [i.row() for i in self.images]}
+                  "scanner": {"image": self.scanner, "id": identity, "created": created}, "source": self.source,
+                  "complete": bool(done) and not failed, "totals": totals, "note": self.note, "images": [i.row() for i in self.images]}
         (self.ctx.out / "neuvector.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         width = max([len(i.ref) for i in self.images] + [5])
         self.ctx.emit(f"{'image'.ljust(width)}  critical  high  medium  low  fixable  seconds")
@@ -500,8 +593,30 @@ class Scan:
             self.ctx.emit(f"ci: {one.ref}: {one.error}")
         unknown = f", {totals[UNKNOWN]} of unknown severity" if totals[UNKNOWN] else ""
         self.ctx.emit(f"neuvector: {len(done)} of {len(self.images)} images scanned: {totals['critical']} critical, {totals['high']} high, {totals['medium']} medium, "
-                      f"{totals['low']} low{unknown}. {NOTE}")
+                      f"{totals['low']} low{unknown}. {self.note}")
         return 0 if done and not failed else 1
+
+
+def begin(ctx: Ctx) -> Tuple[Optional[Scan], int]:
+    """Find Docker and check that it answers, before anything is made.
+
+    Inputs:
+        ctx: the context.
+    Returns:
+        (the scan, 0) when Docker is here and answers; (None, 127) after saying that the scan did not run.
+    Calls:
+        shutil.which - finds a program on PATH
+        Scan - One run of the job: the engine, a folder to work in, the registry of the scan, and the images with what came of each.
+    """
+    docker = shutil.which("docker", path=ctx.env.get("PATH"))
+    if docker is None:
+        ctx.emit("ci: the scan of the images needs Docker, and there is no docker on this computer (Podman is not tried)")
+        return None, 127
+    scan = Scan(ctx, docker)
+    if scan.ask("info", "--format", "{{.ServerVersion}}")[0]:
+        ctx.emit("ci: Docker is installed and does not answer: is its engine running, and may this user use it?")
+        return None, 127
+    return scan, 0
 
 
 def neuvector(ctx: Ctx) -> int:
@@ -513,27 +628,15 @@ def neuvector(ctx: Ctx) -> int:
         0 when every image was scanned (the findings are listed, not judged); 1 when an image could not be had or its scan did not finish; 127 when Docker is not here,
         does not answer, or the scanner's image cannot be had: the job did not run.
     Calls:
-        shutil.which - finds a program on PATH
-        Scan - One run of the job: the engine, a folder to work in, the registry of the scan, and the images with what came of each.
-        Lock.read - Read bundles/lock.json.
-        Path - builds a filesystem path
-        tempfile.mkdtemp - makes a temporary folder
+        begin - Find Docker and check that it answers, before anything is made.
+        Lock.read
         shutil.rmtree - deletes a folder tree
     """
-    docker = shutil.which("docker", path=ctx.env.get("PATH"))
-    if docker is None:
-        ctx.emit("ci: the scan of the images needs Docker, and there is no docker on this computer (Podman is not tried)")
-        return 127
-    scan = Scan(ctx, docker)
-    if scan.ask("info", "--format", "{{.ServerVersion}}")[0]:
-        ctx.emit("ci: Docker is installed and does not answer: is its engine running, and may this user use it?")
-        return 127
+    scan, code = begin(ctx)
+    if scan is None:
+        return code
     lock = Lock.read(ctx.cfg)
-    scan.home.mkdir(parents=True, exist_ok=True)
-    scan.work = Path(tempfile.mkdtemp(prefix="neuvector-", dir=scan.home))
-    (ctx.out / "neuvector.json").unlink(missing_ok=True)
-    shutil.rmtree(ctx.out / "neuvector", ignore_errors=True)
-    (ctx.out / "neuvector").mkdir(parents=True, exist_ok=True)
+    scan.prepare()
     try:
         if not scan.get_scanner():
             return 127
@@ -541,15 +644,49 @@ def neuvector(ctx: Ctx) -> int:
         scan.lock_images(lock)
         if ctx.conf.get("NEUVECTOR_SYSTEM_IMAGES", "true") != "false":
             scan.system_images(lock)
-        todo = [image for image in scan.images if not image.error]
-        up = bool(todo) and scan.registry_up(lock)
-        for number, image in enumerate(todo, 1):
-            if up:
-                ctx.emit(f"neuvector: scanning {number} of {len(todo)}: {image.ref}")
-                scan.scan_image(image)
-            else:
-                image.error = "was not scanned: the registry of the scan did not start"
-        return scan.finish()
+        return scan.run(lock)
+    finally:
+        scan.down()
+        shutil.rmtree(scan.work, ignore_errors=True)
+
+
+def scan_images(ctx: Ctx, names: List[str]) -> int:
+    """Scan images that the engine has already, for example the one a pipeline has just built.
+
+    Each is pushed to the registry of the scan and read there by the scanner, as the images of a release are, and the scanner never gets the Docker socket. The findings are
+    listed and kept, not judged: the gate of the pipeline that built the image says which of them stop a release.
+
+    Inputs:
+        ctx: the context (the settings of the job neuvector in vars/ci.env; CI_OUT says where the reports go, and a pipeline of another project sets it).
+        names: the images, as the engine names them (for example sam).
+    Returns:
+        0 when every image was scanned; 1 when one is not in the engine or its scan did not finish; 127 when the scan did not run (no Docker, or no scanner).
+    Calls:
+        dict.fromkeys
+        JdubError
+        begin - Find Docker and check that it answers, before anything is made.
+        Lock.read
+        shutil.rmtree - deletes a folder tree
+    """
+    names = list(dict.fromkeys(names))
+    if not names:
+        raise JdubError("name the images to scan: jdub ci scan IMAGE... (images that the engine has: docker images)")
+    scan, code = begin(ctx)
+    if scan is None:
+        return code
+    lock = Lock.read(ctx.cfg)
+    scan.source, scan.note = SOURCE_NAMED, NOTE_NAMED
+    scan.prepare()
+    try:
+        if not scan.get_scanner():
+            return 127
+        ctx.emit(f"neuvector: the images named on the command line: {', '.join(names)}")
+        scan.named(names)
+        if not scan.registry_image(lock):
+            for image in scan.images:
+                image.error = image.error or "was not scanned: the registry image of the scan is not in the engine"
+            return scan.finish()
+        return scan.run(lock)
     finally:
         scan.down()
         shutil.rmtree(scan.work, ignore_errors=True)

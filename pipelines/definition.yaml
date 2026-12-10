@@ -37,6 +37,7 @@ jobs:
   image-unauthorized: {use: false, stage: scan-image, reason: "JDUB builds no image"}
   image-hardening: {use: false, stage: scan-image, reason: "JDUB builds no image; the hardening of the seed's images is milestone M8"}
   clamav-scan: {use: false, stage: scan-image, reason: "JDUB builds no image; scanning the release files for malware arrives with the release gate (milestone M8)"}
+  neuvector-scan: {use: false, stage: scan-image, reason: "JDUB builds no image; its own job neuvector scans the images of its seed with the same scanner, and the command that SAM's job calls for the image SAM builds (jdub ci scan) is JDUB's"}
   e2e-sam: {use: false, stage: e2e, reason: "it tests SAM's own terminal; JDUB's end-to-end test is the acceptance run (jdub accept), which the release job runs on the files it publishes"}
   e2e-real: {use: false, stage: e2e, reason: "it is SAM's run with the real models, and it is off in the shared pipeline; JDUB's real run is jdub accept in the release job"}
   nuclei: {use: true, stage: e2e}
@@ -52,4 +53,4 @@ jobs:
 # asked for, and the release workflow), because it needs Docker and a network. The files of the forges list it, so it is in every run and is skipped unless it is asked for (a pull
 # request skips it).
 own:
-  neuvector: {stage: scan-image, mode: report, when: image, artifacts: "ci-out/neuvector.json ci-out/neuvector/", reason: "SAM scans its own image with Grype, because that image is too big for the scanner of NeuVector (it stops after 20 minutes); JDUB ships other projects' small images in its seed, and this job scans them with NeuVector before a release"}
+  neuvector: {stage: scan-image, mode: report, when: image, artifacts: "ci-out/neuvector.json ci-out/neuvector/", reason: "JDUB builds no image; a release carries the images of its seed (k3s, the registry, Garage, CoreDNS) and the system images of k3s, and this job scans them with NeuVector's scanner before the release; SAM's job neuvector-scan scans the image SAM builds with the same code (jdub ci scan), and the gate for known vulnerabilities in that image stays Grype"}

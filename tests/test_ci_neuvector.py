@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from tests import support
-from jdub import yamlish
+from jdub import JdubError, yamlish
 from jdub.ci import jobs, neuvector, run, table
 
 DOCKER = '''#!@PYTHON@
@@ -189,6 +189,27 @@ class NeuvectorTests(unittest.TestCase):
         self.program("docker", DOCKER)
         with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.sleeps.append):
             return neuvector.neuvector(ctx or self.ctx())
+
+    def go_named(self, names: List[str], ctx: Optional[jobs.Ctx] = None, **more: Any) -> int:
+        """Scan images of the engine that are named, against a world that has them.
+
+        Inputs:
+            names: the images.
+            ctx: the context (default: a new one).
+            more: changes to the world (images, reports ...).
+        Returns:
+            What the scan returned.
+        Calls:
+            self.world - Write the world of the fake Docker: its images, its reports and what fails.
+            self.program - Put a fake program on the path.
+            mock.patch
+            neuvector.scan_images - Scan images that the engine has already, for example the one a pipeline has just built.
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+        """
+        self.world(**more)
+        self.program("docker", DOCKER)
+        with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.sleeps.append):
+            return neuvector.scan_images(ctx or self.ctx(), names)
 
     def asked(self) -> List[List[str]]:
         """List what the fake Docker was asked, in order.
@@ -653,6 +674,151 @@ class NeuvectorTests(unittest.TestCase):
         ctx = self.ctx(NEUVECTOR_SYSTEM_IMAGES="true")
         self.assertEqual(self.go(ctx), 1)
         self.assertIn("zstd is not installed", self.record(ctx)["images"][4]["error"])
+
+    def test_an_image_of_the_engine_is_scanned_through_the_registry_of_the_scan_and_nothing_else_is(self):
+        """A named image of the engine is scanned through the registry of the scan; the lock's are left alone.
+
+        The registry image of the lock is pulled by its digest, the image is pushed under its own name, the scanner reads it there, and the report says where the images came
+        from and that the findings are not judged.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.pin - Pin the lock of the copy: a digest for each image, and the hash of the k3s file for amd64.
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+            self.go_named - Scan images of the engine that are named, against a world that has them.
+            self.assertEqual
+            self.asked - List what the fake Docker was asked, in order.
+            self.assertIn
+            self.assertFalse
+            self.record - Read ci-out/neuvector.json.
+            self.assertTrue
+        """
+        self.pin()
+        ctx = self.ctx()
+        code = self.go_named(["sam"], ctx, images=[*self.have, "sam"], reports={"sam": FOUND})
+        self.assertEqual(code, 0, "\n".join(self.lines))
+        asked = self.asked()
+        self.assertIn(["pull", "docker.io/library/registry@sha256:" + "11" * 32], asked)
+        self.assertEqual([words[1] for words in asked if words[0] == "push"], ["127.0.0.1:49153/sam:latest"])
+        scans = [words for words in asked if words[:3] == ["run", "--rm", "--name"]]
+        self.assertEqual(len(scans), 1)
+        for wanted in ("SCANNER_ON_DEMAND=true", "SCANNER_REGISTRY=http://neuvector-scan:5000", "SCANNER_REPOSITORY=sam", "SCANNER_TAG=latest"):
+            self.assertIn(wanted, scans[0])
+        self.assertFalse(any("docker.sock" in word for words in asked for word in words), "the scanner never gets the Docker socket")
+        self.assertFalse(any("k3s" in word for words in asked for word in words if words[0] != "info"), "the images of the lock are not scanned")
+        self.assertIn(["network", "rm", "neuvector-scan"], asked)
+        self.assertIn(["rmi", "127.0.0.1:49153/sam:latest"], asked)
+        record = self.record(ctx)
+        self.assertEqual(record["source"], "images of the engine, named on the command line")
+        self.assertIn("gate of the pipeline that built the image", record["note"])
+        self.assertTrue(record["complete"])
+        self.assertEqual(record["totals"], {"critical": 1, "high": 1, "medium": 1, "low": 0, "unknown": 1})
+        one = record["images"][0]
+        self.assertEqual((one["image"], one["from"], one["scanned"], one["report"]), ("sam", "named", True, "neuvector/sam.json"))
+        self.assertTrue((ctx.out / "neuvector" / "sam.json").is_file())
+        self.assertIn("1 of 1 images scanned", "\n".join(self.lines))
+
+    def test_a_named_image_that_the_engine_does_not_have_is_not_scanned_and_the_scan_fails(self):
+        """An image that is not in the engine fails the scan with the reason; nothing is pushed or started.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+            self.assertEqual
+            self.go_named - Scan images of the engine that are named, against a world that has them.
+            self.record - Read ci-out/neuvector.json.
+            self.assertFalse
+            self.assertIn
+            self.asked - List what the fake Docker was asked, in order.
+        """
+        ctx = self.ctx()
+        self.assertEqual(self.go_named(["sam"], ctx), 1)
+        record = self.record(ctx)
+        self.assertFalse(record["complete"])
+        self.assertIn("is not in the engine", record["images"][0]["error"])
+        asked = self.asked()
+        self.assertFalse([words for words in asked if words[0] == "push" or words[:2] == ["run", "-d"]], "no registry is started for an image that is not there")
+        self.assertIn("ci: sam: is not in the engine", "\n".join(self.lines))
+
+    def test_a_registry_image_that_cannot_be_had_fails_the_named_images_with_the_reason(self):
+        """Without the lock's registry image, by copy or by pull, no image is scanned and the line says why.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+            self.assertEqual
+            self.go_named - Scan images of the engine that are named, against a world that has them.
+            self.assertIn
+            self.record - Read ci-out/neuvector.json.
+            self.assertFalse
+            self.asked - List what the fake Docker was asked, in order.
+        """
+        ctx = self.ctx()
+        self.assertEqual(self.go_named(["sam"], ctx, images=[*self.have, "sam"], pull_fails=["*"]), 1)
+        self.assertIn("registry image of the scan is not in the engine", self.record(ctx)["images"][0]["error"])
+        self.assertIn("could not be pulled, and the engine has no copy", "\n".join(self.lines))
+        self.assertFalse([words for words in self.asked() if words[0] == "push"])
+
+    def test_the_scan_of_named_images_needs_a_name_and_a_docker_that_answers(self):
+        """With no image the command says how to ask; with no working Docker the scan did not run (127).
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+            self.assertRaises
+            neuvector.scan_images - Scan images that the engine has already, for example the one a pipeline has just built.
+            self.assertIn
+            self.assertEqual
+            self.assertFalse
+            self.lines.clear
+            self.go_named - Scan images of the engine that are named, against a world that has them.
+        """
+        ctx = self.ctx()
+        with self.assertRaises(JdubError) as said:
+            neuvector.scan_images(ctx, [])
+        self.assertIn("name the images to scan: jdub ci scan IMAGE...", str(said.exception))
+        self.assertEqual(neuvector.scan_images(ctx, ["sam"]), 127)
+        self.assertIn("there is no docker on this computer", "\n".join(self.lines))
+        self.assertFalse((ctx.out / "neuvector.json").exists())
+        self.lines.clear()
+        self.assertEqual(self.go_named(["sam"], info=1), 127)
+        self.assertIn("does not answer", "\n".join(self.lines))
+
+    def test_an_image_named_twice_is_scanned_once_and_a_scanner_that_cannot_be_had_is_a_scan_that_did_not_run(self):
+        """A repeated name is one scan, and with no scanner in the engine and no pull the scan did not run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.ctx - Make the context of the job, with the fake programs first on the path.
+            self.assertEqual
+            self.go_named - Scan images of the engine that are named, against a world that has them.
+            self.asked - List what the fake Docker was asked, in order.
+            self.calls.unlink
+            self.lines.clear
+            self.assertIn
+        """
+        ctx = self.ctx()
+        self.assertEqual(self.go_named(["sam", "sam"], ctx, images=[*self.have, "sam"], reports={"sam": CLEAN}), 0)
+        self.assertEqual([words[1] for words in self.asked() if words[0] == "push"], ["127.0.0.1:49153/sam:latest"])
+        self.calls.unlink()
+        self.lines.clear()
+        self.assertEqual(self.go_named(["sam"], ctx, images=["sam"], pull_fails=["*"]), 127)
+        self.assertIn("could not be pulled and the engine has no copy", "\n".join(self.lines))
 
 
 class ReportTests(unittest.TestCase):
