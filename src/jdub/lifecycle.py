@@ -15,6 +15,7 @@ from jdub.profile import Profile
 from jdub.settings import Settings
 
 GIB = 1024 ** 3
+RECORD = "cluster.json"         # the file in a cluster's state folder that remembers which profile it was made as
 
 
 @dataclass
@@ -68,53 +69,117 @@ def record_path(cfg: Settings, name: str) -> Path:
     Calls:
         None.
     """
-    return cfg.state_dir() / name / "cluster.json"
+    return cfg.state_dir() / name / RECORD
 
 
 def recorded(cfg: Settings, name: str) -> str:
-    """Read the variant a cluster was made as.
+    """Read the profile a cluster was made as.
 
     Inputs:
         cfg: the settings.
         name: the cluster's name.
     Returns:
-        A1 or A3, or an empty text when nothing was recorded.
+        The profile (standard, local-dev or one of yours), or an empty text when nothing was recorded. A cluster made before the profiles had these names is read by its new name.
     Calls:
         json.loads - parses JSON text
         record_path - Name the file that remembers which variant a cluster was made as.
+        profiles.ALIASES.get
     """
     try:
-        return str(json.loads(record_path(cfg, name).read_text(encoding="utf-8")).get("variant", ""))
+        data = json.loads(record_path(cfg, name).read_text(encoding="utf-8"))
+        said = str(data.get("variant") or data.get("profile") or "")      # a record made before the profiles were files of values says "variant"
+        return profiles.ALIASES.get(said, said)
     except (OSError, ValueError):
         return ""
 
 
 def build_context(cfg: Settings, rt: Any, wanted: str = "", name: str = "", emit: Callable[[str], None] = print,
-                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> Context:
+                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic, follow: bool = False) -> Context:
     """Read the profile and the lock, pick the adapter the profile names, and bring them together.
 
     Inputs:
         cfg: the settings.
         rt: the container runtime.
-        wanted: A, A1 or A3. When empty, the variant the cluster was made as, else JDUB_PROFILE.
+        wanted: standard, local-dev or one of yours (A, A1 and A3 still work). When empty, a profile that a file or JDUB_PROFILE asks for; but a
+            command that only reads or stops, and a profile that is only the default, use the profile the cluster was made as.
         name: a cluster name to use in place of the profile's own.
         emit: shows a line.
         sleep: waits (tests replace it).
         clock: a steady clock (tests replace it).
+        follow: True lets a command that is given no name work on the only cluster there is, when the profile's own cluster is not there.
     Returns:
         The Context.
     Calls:
         profiles.load
-        recorded - Read the variant a cluster was made as.
+        recorded - Read the profile a cluster was made as.
         Context - Everything one command needs: the settings, the profile, the runtime, the adapter and the ways to show a line, wait and tell the time.
         adapter_for
         Lock.read
+        earlier_cluster - Name the cluster this one replaced, when only that one exists on this computer.
+        build_context - Read the profile and the lock, pick the adapter the profile names, and bring them together.
+        the_only_cluster - Name the one cluster on this computer when the cluster of the context is not there.
     """
     chosen = profiles.load(cfg, wanted, name)
     before = recorded(cfg, chosen.name)
-    if not wanted and before and before != chosen.variant:
-        chosen = profiles.load(cfg, before, name)
-    return Context(cfg, chosen, rt, adapter_for(chosen.substrate, rt, cfg), Lock.read(cfg), emit, sleep, clock)
+    if not wanted and before and before != chosen.variant and (follow or chosen.config.defaulted):
+        chosen = profiles.load(cfg, before, name)       # a command that only reads or stops, or a default: the cluster is what it was made as
+    mine = cfg.overlay(chosen.config.mapped)          # the lines of this cluster's own files, on top of the settings
+    ctx = Context(mine, chosen, rt, adapter_for(chosen.substrate, rt, mine), Lock.read(mine), emit, sleep, clock)
+    old = "" if name else earlier_cluster(ctx)
+    if old:
+        emit(f"the cluster here is {old}, made before the profiles were renamed: it keeps that name until 'jdub destroy --purge' removes it, "
+             f"and then 'jdub up' makes {chosen.name}")
+        return build_context(cfg, rt, wanted, old, emit, sleep, clock)
+    only = the_only_cluster(ctx) if follow and not name else ""
+    if only:
+        emit(f"no cluster named {ctx.name} is here: using {only}, the only cluster on this computer ('--name NAME' picks another)")
+        return build_context(cfg, rt, wanted, only, emit, sleep, clock)
+    return ctx
+
+
+def the_only_cluster(ctx: Context) -> str:
+    """Name the one cluster on this computer when the cluster of the context is not there.
+
+    Inputs:
+        ctx: the context of the cluster a command would work on.
+    Returns:
+        The name of the only cluster that has machines, when the context's own cluster has none; an empty text when it has some, or when no cluster
+        or more than one is there.
+    Calls:
+        None.
+    """
+    found = ctx.nodes.clusters()
+    return found[0] if len(found) == 1 and ctx.name not in found else ""
+
+
+def others_note(ctx: Context) -> str:
+    """Say which clusters are on this computer, for a message about a cluster that is not there.
+
+    Inputs:
+        ctx: the context.
+    Returns:
+        An empty text when the context's cluster has machines or no cluster is there; else for example
+        "; clusters here: test, dev (add --name NAME to pick one)".
+    Calls:
+        None.
+    """
+    found = ctx.nodes.clusters()
+    return f"; clusters here: {', '.join(found)} (add --name NAME to pick one)" if found and ctx.name not in found else ""
+
+
+def earlier_cluster(ctx: Context) -> str:
+    """Name the cluster this one replaced, when only that one exists on this computer.
+
+    Inputs:
+        ctx: the context of the cluster a command would work on.
+    Returns:
+        The earlier name (jdub-a for jdub-local) when it has machines or disks and the new name has neither; else an empty text.
+    Calls:
+        profiles.EARLIER_NAMES.get
+    """
+    old = profiles.EARLIER_NAMES.get(ctx.name, "")
+    here = ctx.nodes.machines(ctx.name) or ctx.nodes.disks(ctx.name)
+    return old if old and not here and (ctx.nodes.machines(old) or ctx.nodes.disks(old)) else ""
 
 
 def needed_images(profile: Profile) -> List[str]:
@@ -170,12 +235,14 @@ def up(ctx: Context) -> None:
         Nothing. It never downloads: a seed that is not there is an error that names the next command. Data from an earlier run is reused.
     Calls:
         profiles.describe
+        profiles.later
         check_runtime - Ask the runtime about itself, say what it found, and warn about a small machine or cgroup v1.
         seed.require - Insist that the images a cluster needs and the k3s system images are on this machine.
         needed_images - List the images a profile's cluster is made from.
         profiles.other_shape - Say, when a cluster that exists has another shape than the profile asks for, what to do.
-        recorded - Read the variant a cluster was made as.
+        recorded - Read the profile a cluster was made as.
         JdubError
+        profiles.typed
         cluster.secrets - Read a cluster's keys, making them the first time.
         record_path - Name the file that remembers which variant a cluster was made as.
         json.dumps - writes JSON text
@@ -183,11 +250,15 @@ def up(ctx: Context) -> None:
         ops.watch
         cluster.server_specs - Describe the machines of the cluster: k3s servers, the first of which starts the cluster and the rest of which join it.
         seed.airgap_path
+        cluster.start_in_turn
         cluster.wait_ready - Wait until the expected number of nodes are Ready and, when asked, the cluster's DNS is up.
         write_kubeconfig - Write the kubeconfig of a running cluster to the state folder and say how to use it.
     """
     p, emit = ctx.profile, ctx.emit
     emit(f"profile: {profiles.describe(p)}")
+    waiting = profiles.later(p)
+    if waiting:
+        emit("switched on in the configuration, and nothing installs them yet (the apps arrive with milestones M2 to M5): " + ", ".join(waiting))
     cgroup = check_runtime(ctx)
     seed.require(ctx.cfg, ctx.rt, ctx.lock, needed_images(p))
     emit(seed.BRIEF)
@@ -195,9 +266,9 @@ def up(ctx: Context) -> None:
     wrong = profiles.other_shape(len(found), p) if found else None
     before = recorded(ctx.cfg, p.name)
     if wrong or (before and before != p.variant and (found or ctx.nodes.disks(p.name))):
-        raise JdubError(wrong or f"the cluster {p.name} was made as {before} and keeps its data: run 'jdub destroy --purge' first to make it {p.variant}")
+        raise JdubError(wrong or f"the cluster {p.name} was made as {before} and keeps its data: run '{profiles.typed(p.name, 'destroy --purge')}' first to make it {p.variant}")
     keys = cluster.secrets(ctx.cfg, p.name)
-    record_path(ctx.cfg, p.name).write_text(json.dumps({"profile": p.id, "variant": p.variant, "nodes": p.nodes}) + "\n", encoding="utf-8")
+    record_path(ctx.cfg, p.name).write_text(json.dumps({"profile": p.variant, "nodes": p.nodes}) + "\n", encoding="utf-8")
     services = ops.service_specs(p, ctx.cfg, ctx.lock, keys)
     if services:
         emit("starting the ops host: " + ", ".join(s.role for s in services))
@@ -210,11 +281,9 @@ def up(ctx: Context) -> None:
         emit("starting " + ", ".join(s.name for s in specs))
         ctx.nodes.create(p.name, specs)
     else:
-        emit(f"starting {specs[0].name}")
-        ctx.nodes.create(p.name, specs[:1])
-        cluster.wait_ready(ctx.nodes, p.name, 1, ctx.cfg, emit, ctx.clock, ctx.sleep, dns=False)
-        emit("starting " + ", ".join(s.name for s in specs[1:]))
-        ctx.nodes.create(p.name, specs[1:])
+        # A new cluster of several servers: etcd takes one new member at a time, and a joining node is heavy for a while, so the nodes are made first
+        # and then started in turn, each Ready before the next (the first real three-node start failed when two were started at once).
+        cluster.start_in_turn(ctx.nodes, p.name, specs, ctx.cfg, emit, ctx.clock, ctx.sleep)
     cluster.wait_ready(ctx.nodes, p.name, p.nodes, ctx.cfg, emit, ctx.clock, ctx.sleep)
     write_kubeconfig(ctx)
     emit("cluster ready")
@@ -249,15 +318,16 @@ def down(ctx: Context) -> None:
     Returns:
         Nothing. Stopping a cluster that does not exist is not an error.
     Calls:
-        None.
+        others_note - Say which clusters are on this computer, for a message about a cluster that is not there.
+        profiles.typed
     """
     found = ctx.nodes.machines(ctx.name)
     if not found:
-        ctx.emit(f"there is no cluster {ctx.name}: nothing to stop")
+        ctx.emit(f"there is no cluster {ctx.name}: nothing to stop" + others_note(ctx))
         return
     running = [m.name for m in found if m.state == "running"]
     ctx.nodes.stop(ctx.name)
-    ctx.emit(f"stopped {len(running)} of {len(found)} machine(s) of {ctx.name}; their data is kept and 'jdub up' starts them again")
+    ctx.emit(f"stopped {len(running)} of {len(found)} machine(s) of {ctx.name}; their data is kept and '{profiles.typed(ctx.name, 'up')}' starts them again")
 
 
 def destroy(ctx: Context, purge: bool = False) -> None:
@@ -270,16 +340,19 @@ def destroy(ctx: Context, purge: bool = False) -> None:
         Nothing. Removing a cluster that does not exist is not an error. A last backup and scaling the apps down come with milestones M4 and M5;
         until then there is nothing in the cluster to save.
     Calls:
+        others_note - Say which clusters are on this computer, for a message about a cluster that is not there.
         cluster.forget - Remove what JDUB keeps about a cluster on this machine (its keys and kubeconfig), once its volumes are gone.
+        profiles.typed
     """
     if not ctx.nodes.machines(ctx.name) and not ctx.nodes.disks(ctx.name):
-        ctx.emit(f"there is no cluster {ctx.name}: nothing to remove")
+        ctx.emit(f"there is no cluster {ctx.name}: nothing to remove" + others_note(ctx))
         return
     gone = ctx.nodes.destroy(ctx.name, purge)
     ctx.kubeconfig_path().unlink(missing_ok=True)
     if purge:
         cluster.forget(ctx.cfg, ctx.name)
-    ctx.emit(f"removed {len(gone)} thing(s) of {ctx.name}" + ("; all its data is gone" if purge else "; its data volumes are kept ('jdub destroy --purge' removes them)"))
+    ctx.emit(f"removed {len(gone)} thing(s) of {ctx.name}"
+             + ("; all its data is gone" if purge else f"; its data volumes are kept ('{profiles.typed(ctx.name, 'destroy --purge')}' removes them)"))
 
 
 def kubectl(ctx: Context, words: Sequence[str]) -> int:
@@ -293,8 +366,11 @@ def kubectl(ctx: Context, words: Sequence[str]) -> int:
     Calls:
         sys.stderr.write
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+        profiles.typed
+        others_note - Say which clusters are on this computer, for a message about a cluster that is not there.
     """
-    for machine in ctx.nodes.machines(ctx.name):
+    found = ctx.nodes.machines(ctx.name)
+    for machine in found:
         if machine.role == "server" and machine.state == "running":
             done = ctx.nodes.run(machine, cluster.KUBECTL + list(words), ctx.cfg.as_int("JDUB_KUBECTL_TIMEOUT", 1, 3600))
             print(done.out, end="")
@@ -302,4 +378,4 @@ def kubectl(ctx: Context, words: Sequence[str]) -> int:
                 import sys
                 sys.stderr.write(done.err if done.err.endswith("\n") else done.err + "\n")
             return done.code
-    raise JdubError(f"no server of {ctx.name} is running: start it with 'jdub up'")
+    raise JdubError(f"no server of {ctx.name} is running: start it with '{profiles.typed(ctx.name, 'up')}'" + ("" if found else others_note(ctx)))

@@ -4,7 +4,8 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from jdub import JdubError
-from jdub.lifecycle import Context
+from jdub.lifecycle import Context, others_note
+from jdub.profile import typed
 
 MIB = 1024 * 1024
 ORDER = {"server": 0, "agent": 1, "registry": 2, "object-store": 3, "dns": 4}
@@ -21,6 +22,8 @@ def collect(ctx: Context, settle: bool = False) -> Dict[str, Any]:
         within (the total is inside the budget) and settled.
     Calls:
         JdubError
+        typed
+        others_note
         ORDER.get
     """
     if settle:
@@ -28,7 +31,7 @@ def collect(ctx: Context, settle: bool = False) -> Dict[str, Any]:
         ctx.sleep(ctx.cfg.as_int("JDUB_SETTLE_SECONDS", 0, 3600))
     used = ctx.nodes.usage(ctx.name)
     if not used:
-        raise JdubError(f"no machine of {ctx.name} is running, so there is nothing to measure: start it with 'jdub up'")
+        raise JdubError(f"no machine of {ctx.name} is running, so there is nothing to measure: start it with '{typed(ctx.name, 'up')}'" + others_note(ctx))
     roles = {m.name: m.role for m in ctx.nodes.machines(ctx.name)}
     rows: List[Dict[str, Any]] = sorted(({"name": n, "role": roles.get(n, "?"), "mib": round(b / MIB, 1)} for n, b in used.items()),
                                         key=lambda row: (ORDER.get(row["role"], 9), row["name"]))

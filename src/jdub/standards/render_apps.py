@@ -13,16 +13,42 @@ LABELS = {"on": "On by default", "opt": "Off unless switched on", "job": "Pipeli
 Rows = List[Dict[str, Any]]
 
 
-def opening(book: Dict[str, Any], count: Counter) -> List[Any]:
+def opened(book: Dict[str, Any], links: Dict[str, Dict[str, Any]]) -> str:
+    """Say on which days the addresses of the page were opened.
+
+    Inputs:
+        book: the apps file.
+        links: link id to link.
+    Returns:
+        One sentence: the day most were opened, and by name any that were opened on another day.
+    Calls:
+        common.day - Write a date the way the pages do.
+    """
+    used = {name for row in book["apps"] + book["brought"] for name in row.get("links") or []}
+    by_day: Dict[str, List[str]] = {}
+    for name in sorted(used):
+        if links[name].get("kind") == "web":
+            by_day.setdefault(links[name]["read"], []).append(links[name]["name"])
+    main = max(by_day, key=lambda one: (len(by_day[one]), one)) if by_day else book["read"]
+    text = f"Every address below was opened on {common.day(main)}"
+    for later in sorted(day for day in by_day if day != main):
+        names = sorted(by_day[later])
+        text += ", except " + (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0])
+        text += f", which {'were' if len(names) > 1 else 'was'} opened on {common.day(later)}"
+    return text + "."
+
+
+def opening(book: Dict[str, Any], count: Counter, links: Dict[str, Dict[str, Any]]) -> List[Any]:
     """Write the first blocks of the page: what it is, and how far to trust it.
 
     Inputs:
         book: the apps file.
         count: how many apps are in each state.
+        links: link id to link.
     Returns:
         The blocks.
     Calls:
-        common.day - Write a date the way the pages do.
+        opened - Say on which days the addresses of the page were opened.
     """
     total = len(book["apps"])
     return [
@@ -31,7 +57,7 @@ def opening(book: Dict[str, Any], count: Counter) -> List[Any]:
          f"{count['in-sam']} are defined in SAM's pipeline (a job may be switched off, and the tables say which), {count['partly']} are partly built and "
          f"{count['designed']} are design only. The id of a control beside a program is a reading of what the program does for it. It never says the control "
          f"is met, and nobody has assessed any of it. The same data makes the [Standards and FedRAMP](STANDARDS.md) page."),
-        f"Every address below was opened on {common.day(book['read'])}.",
+        opened(book, links),
     ]
 
 
@@ -163,10 +189,10 @@ def page(root: Path, data: source.Data) -> str:
     Calls:
         common.Page - The lines of a Markdown page, built a block at a time with one blank line between blocks.
         Counter
+        source.jobs - Read the jobs of the pinned shared pipeline.
         opening - Write the first blocks of the page: what it is, and how far to trust it.
         keys - Write how to read the page: the levels, the marks, the states and what fit means.
         levels - Write what runs at each level.
-        source.jobs - Read the jobs of the pinned shared pipeline.
         group - Write one group of apps as three tables and the notes under them.
         common.table - Write a Markdown table.
         common.links_md - Write several links in a row.
@@ -175,8 +201,8 @@ def page(root: Path, data: source.Data) -> str:
     book, out = data["apps"], common.Page()
     count = Counter(row["state"] for row in book["apps"])
     out.put_blocks(f"# {TITLE}")
-    out.put_blocks(*opening(book, count), *keys(book, count), *levels(book), "## The apps")
     pipeline, links = source.jobs(root), {x["id"]: x for x in data["links"]["links"]}
+    out.put_blocks(*opening(book, count, links), *keys(book, count), *levels(book), "## The apps")
     for heading in book["groups"]:
         out.put_blocks(*group(heading, [r for r in book["apps"] if r["group"] == heading["id"]], data, pipeline))
     out.put_blocks("## What you bring yourself", "JDUB does not carry a container engine. One of these has to be on the computer first.",

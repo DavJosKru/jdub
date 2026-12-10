@@ -1,6 +1,6 @@
 """The cluster module for k3s: what turns machines into a Kubernetes cluster, written against the `nodes` contract and nothing below it.
 
-It asks the adapter for servers (the first one starts the cluster, the others join it), waits until the nodes say Ready, and reads the
+It asks the adapter for servers (the first one starts the cluster, the others join it one at a time), waits until the nodes say Ready, and reads the
 cluster's kubeconfig. k3s is what runs in a container node today; RKE2 in a container is unproven and is the next experiment (docs/dev/M1.md).
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from jdub import JdubError
 from jdub.lock import Lock
 from jdub.nodes.contract import Disk, File, Machine, Nodes, Spec
-from jdub.profile import Profile
+from jdub.profile import Profile, typed
 from jdub.settings import Settings
 
 DATA = "/var/lib/rancher/k3s"
@@ -26,7 +26,8 @@ DROPIN = f"{DATA}/agent/etc/kubelet.conf.d/10-jdub-cgroup-v1.conf"       # k3s h
 CGROUP_V1_CONF = ("# Written by JDUB because the container runtime uses cgroup v1. Kubernetes 1.35 and later start the kubelet on it only when told to,\n"
                   "# and the project calls that a temporary way out. The lasting answer is a runtime on cgroup v2 (docs/TROUBLESHOOTING.md).\n"
                   "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfailCgroupV1: false\n")
-REASON = re.compile(r"^Error:|^F\d{4} |level=fatal|Shutdown request received|\bpanic:")        # the lines k3s and the kubelet end with; warnings and retries are not among them
+STALL = re.compile(r"waiting for ReadIndex response took too long|Failed to renew lease|leaderelection lost")        # etcd too slow for the leader lease: what a starved first node ends with
+REASON = re.compile(r"^Error:|^F\d{4} |level=fatal|Shutdown request received|\bpanic:|leaderelection lost")        # the lines k3s and the kubelet end with; warnings and retries are not among them
 
 
 def secrets_file(cfg: Settings, cluster: str) -> Path:
@@ -95,7 +96,7 @@ def node_names(cluster: str, count: int) -> List[str]:
         cluster: the cluster's name.
         count: how many nodes.
     Returns:
-        For example jdub-a-node-1, jdub-a-node-2.
+        For example jdub-local-node-1, jdub-local-node-2.
     Calls:
         None.
     """
@@ -226,29 +227,36 @@ def reasons(text: str, limit: int = 3) -> List[str]:
     return [line.strip()[:600] for line in text.splitlines() if REASON.search(line)][:limit]
 
 
-def advice(text: str) -> str:
+def advice(text: str, cluster: str = "") -> str:
     """Give the next step when a node's log shows a cause that JDUB knows.
 
     Inputs:
         text: the node's log.
+        cluster: the cluster's name, for the commands the step names (empty: the cluster a profile makes when no name is given).
     Returns:
         A sentence, or an empty text when the cause is not one JDUB knows.
     Calls:
-        None.
+        typed
+        STALL.search
     """
     if "default route" in text:
         return ("k3s needs a default route inside the node to find its own address, and a network with no way out gives it none. JDUB adds one each time it starts "
                 "a node on such a network ('ip route add default dev eth0'), so a node that shows this was started some other way (docker start, or an earlier "
-                "JDUB) or did not take the route: 'jdub up' starts it again with its route, and 'docker exec NODE ip route' shows what the node has "
+                f"JDUB) or did not take the route: '{typed(cluster, 'up')}' starts it again with its route, and 'docker exec NODE ip route' shows what the node has "
                 "(docs/TROUBLESHOOTING.md)")
     if "cgroup v1" in text:
         return ("That is Kubernetes 1.35 and later refusing a runtime on cgroup v1. JDUB gives the node the permission when it makes it (JDUB_CGROUP_V1=allow), "
-                "so a node that an earlier run made without it has to be made again: 'jdub destroy' and then 'jdub up' (its data is kept). "
+                f"so a node that an earlier run made without it has to be made again: '{typed(cluster, 'destroy')}' and then '{typed(cluster, 'up')}' (its data is kept). "
                 "The lasting answer is a runtime on cgroup v2 (docs/TROUBLESHOOTING.md)")
+    if STALL.search(text):
+        return ("etcd answered too slowly for Kubernetes: Kubernetes' controllers lost their leader lease while it waited, and k3s stops itself when that happens. "
+                "That means the disk or the processors of this computer were too busy for a moment (a node that is joining unpacks its system images). "
+                f"'{typed(cluster, 'destroy --purge')}' and then '{typed(cluster, 'up')}' starts again from nothing, with the nodes started one at a time; if it happens again, "
+                "close what else is running and see docs/TROUBLESHOOTING.md")
     return ""
 
 
-def account(nodes: Nodes, machine: Machine, what: str, said: str = "") -> str:
+def account(nodes: Nodes, machine: Machine, what: str, said: str = "", cluster: str = "") -> str:
     """Write what kubectl and a node said for an error message: the reason, the last lines, the next step.
 
     The reason comes before the last lines because a node writes a lot after it fails.
@@ -258,6 +266,7 @@ def account(nodes: Nodes, machine: Machine, what: str, said: str = "") -> str:
         machine: the node.
         what: the first sentence: what happened.
         said: what kubectl said inside the node when the API did not answer (empty: nothing to add).
+        cluster: the cluster's name, for the commands the next step names (empty: the cluster a profile makes when no name is given).
     Returns:
         The text. The reason comes first because a node writes a lot after it fails, and the last lines alone then hide it.
     Calls:
@@ -272,10 +281,64 @@ def account(nodes: Nodes, machine: Machine, what: str, said: str = "") -> str:
     if why:
         parts.append("What it said:\n" + "\n".join(f"  {line}" for line in why))
     parts.append(f"The last lines of {machine.name}:\n" + "\n".join(log.splitlines()[-8:]))
-    note = advice(log)
+    note = advice(log, cluster)
     if note:
         parts.append(note)
     return "\n".join(parts)
+
+
+def beside(nodes: Nodes, servers: Sequence[Machine], skip: Machine, lines: int = 6) -> str:
+    """Show the last lines of the other servers, since one server's end is often caused in another.
+
+    Inputs:
+        nodes: the adapter.
+        servers: the servers of the cluster.
+        skip: the server that was already shown.
+        lines: how many lines of each.
+    Returns:
+        One block for each other server whose log has lines, each cut at 300 characters a line; an empty text when there is none.
+    Calls:
+        None.
+    """
+    found = []
+    for machine in servers:
+        if machine.name == skip.name:
+            continue
+        tail = [line.strip()[:300] for line in nodes.logs(machine, 60).splitlines() if line.strip()][-lines:]
+        if tail:
+            found.append(f"The last lines of {machine.name} ({machine.state}):\n" + "\n".join(tail))
+    return ("\n" + "\n".join(found)) if found else ""
+
+
+def start_in_turn(nodes: Nodes, cluster: str, specs: Sequence[Spec], cfg: Settings, emit: Callable[[str], None],
+                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Make a new cluster's servers, then start them one at a time, each Ready before the next.
+
+    etcd takes one new member at a time (its guide to changing members says to configure a single member at a time and check that it started
+    before the next), and a node that joins is heavy for a while: its system images are copied in and then unpacked. When the second and the third node
+    were made and started together, the first had to keep etcd's heartbeats and Kubernetes' leader lease going through all of that, missed them, and k3s
+    stopped it (the first real three-node start, 4 Dec 2026). So every container is made first, while nothing runs, and the starts follow in turn.
+
+    Inputs:
+        nodes: the adapter.
+        cluster: the cluster's name.
+        specs: the servers, the first of which starts the cluster.
+        cfg: the settings.
+        emit: shows a line of progress.
+        clock: a steady clock (tests replace it).
+        sleep: waits (tests replace it).
+    Returns:
+        Nothing. The last server is started and not waited for here: the caller waits for the whole cluster, DNS included.
+    Calls:
+        wait_ready - Wait until the expected number of nodes are Ready and, when asked, the cluster's DNS is up.
+    """
+    emit("making " + ", ".join(spec.name for spec in specs))
+    nodes.create(cluster, specs, start=False)
+    for number, spec in enumerate(specs, 1):
+        emit(f"starting {spec.name}")
+        nodes.start(cluster, [spec.name])
+        if number < len(specs):
+            wait_ready(nodes, cluster, number, cfg, emit, clock, sleep, dns=False)
 
 
 def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Callable[[str], None],
@@ -298,6 +361,8 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
         view - Ask the cluster how it is, through the first server that is running.
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         account - Write what kubectl and a node said for an error message: the reason, the last lines, the next step.
+        beside - Show the last lines of the other servers, since one server's end is often caused in another.
+        typed
     """
     deadline = clock() + cfg.as_int("JDUB_UP_WAIT", 10)
     last = ""
@@ -313,12 +378,14 @@ def wait_ready(nodes: Nodes, cluster: str, expect: int, cfg: Settings, emit: Cal
         servers = [m for m in nodes.machines(cluster) if m.role == "server"]
         stopped = [m for m in servers if m.state != "running"]
         if stopped and len(servers) - len(stopped) < expect:
-            raise JdubError(account(nodes, stopped[0], f"{stopped[0].name} stopped by itself, so the cluster cannot become ready ({line}).")
-                            + "\nIt is left as it is: 'jdub status' shows how it is")
+            raise JdubError(account(nodes, stopped[0], f"{stopped[0].name} stopped by itself, so the cluster cannot become ready ({line}).", "", cluster)
+                            + beside(nodes, servers, stopped[0])
+                            + f"\nIt is left as it is: '{typed(cluster, 'status')}' shows how it is, and '{typed(cluster, 'destroy --purge')}' removes it "
+                            f"so that '{typed(cluster, 'up')}' starts from nothing")
         if clock() > deadline:
             text = f"the cluster was not ready after {cfg.get('JDUB_UP_WAIT')} seconds ({line})."
-            raise JdubError((account(nodes, servers[0], text, state["said"]) if servers else text)
-                            + "\nIt is still there: 'jdub status' shows how it is, and JDUB_UP_WAIT gives it more time")
+            raise JdubError((account(nodes, servers[0], text, state["said"], cluster) if servers else text)
+                            + f"\nIt is still there: '{typed(cluster, 'status')}' shows how it is, and JDUB_UP_WAIT gives it more time")
         sleep(cfg.as_int("JDUB_POLL_SECONDS", 1, 60))
 
 

@@ -1,0 +1,11 @@
+# Gitleaks (the secrets scanner of the pipeline) reads this file from the repository folder. It starts from Gitleaks' own rules and leaves out only
+# what is listed here, each with its reason. Nothing is listed: no commit and no file holds anything that looks like a key. To leave something out, add
+# a block like the one below and say why on the line before it (Gitleaks refuses a block with no check in it, which is why none is here).
+#
+#   [[allowlists]]
+#   description = "the fake key of the test that checks the secrets scanner"
+#   paths = ['''tests/fixtures/fake-key\.txt''']
+title = "JDUB"
+
+[extend]
+useDefault = true

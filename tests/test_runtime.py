@@ -7,7 +7,7 @@ import unittest
 from tests import support  # noqa: F401  (puts src on the path)
 from jdub import JdubError
 from jdub.proc import Result
-from jdub.runtime import CliRuntime, ContainerSpec, labels_args, parse_size
+from jdub.runtime import CliRuntime, ContainerSpec, filter_args, labels_args, parse_size
 
 
 class Recorder:
@@ -318,6 +318,34 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual([r["Name"] for r in rt.containers({"io.jdub.cluster": "k"})], ["c1", "c1"])
         self.assertIn("label=io.jdub.cluster=k", run.calls[1])
         self.assertIsNone(CliRuntime("docker", run=Recorder([("inspect", Result(1, "", "No such object"))])).inspect("x"))
+
+    def test_a_label_with_no_value_matches_any_value(self):
+        """A label with no value matches any value in a listing.
+
+        An empty value makes the filter ask for the label only, so that a listing finds every cluster's objects; a value asks for exactly it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            filter_args
+            Recorder - Stands in for jdub.proc.run: keeps every command and answers from a list of (words in the command, Result).
+            Result
+            CliRuntime
+            self.assertIn
+            self.assertNotIn
+        """
+        self.assertEqual(filter_args({"a": "1", "b": ""}), ["--filter", "label=a=1", "--filter", "label=b"])
+        run = Recorder([("volume ls", Result(0, "v1\nv2\n", ""))])
+        rt = CliRuntime("docker", run=run)
+        self.assertEqual(rt.containers({"io.jdub.cluster": ""}), [])
+        self.assertEqual(rt.volumes({"io.jdub.cluster": "", "io.jdub.managed": "true"}), ["v1", "v2"])
+        self.assertIn("label=io.jdub.cluster", run.calls[0])
+        self.assertNotIn("label=io.jdub.cluster=", run.calls[0])
+        self.assertIn("label=io.jdub.cluster", run.calls[1])
+        self.assertIn("label=io.jdub.managed=true", run.calls[1])
 
     def test_image_digest(self):
         """The digest is the part after @ of the first repository digest.

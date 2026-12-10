@@ -239,9 +239,9 @@ class FailureFormatTests(Base):
             self.cli
             self.assertTrue
         """
-        self.assertEqual(self.cli("open", "pipeline", "--print"), (1, "", PIPELINE))
+        self.assertEqual(self.cli("open", "pipeline", "--print"), (69, "", PIPELINE))
         code, out, err = self.cli("test", "run", "--project", "x", "--json")
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (69, ""))
         self.assertTrue(err.startswith("jdub: test failed: testing an app on the cluster arrives with milestone M9"))
 
     def test_a_bug_is_one_line_too(self):
@@ -277,7 +277,7 @@ class FailureFormatTests(Base):
         """
         broken = Broken()
         broken.problem = KeyboardInterrupt()
-        self.assertEqual(self.cli("up", rt=broken), (130, "profile: A1: one node (logical), k3s in containers\n", "jdub: up was interrupted\n"))
+        self.assertEqual(self.cli("up", rt=broken), (130, "profile: standard: one node (logical), k3s in containers\n", "jdub: up was interrupted\n"))
 
 
 class DestroyTests(Base):
@@ -379,7 +379,7 @@ class KubectlTests(Base):
         self.cli("up")
         code, out, _ = self.cli("kubectl")
         self.assertEqual(code, 0)
-        self.assertIn("jdub-a-node-1   Ready", out)
+        self.assertIn("jdub-local-node-1   Ready", out)
 
     def test_name_may_follow_kubectl(self):
         """--name picks the cluster; it is the one option JDUB reads after kubectl.
@@ -395,9 +395,124 @@ class KubectlTests(Base):
         """
         self.cli("up", "--name", "other")
         self.assertEqual(self.cli("kubectl", "--name", "other", "get", "nodes")[0], 0)
+        self.cli("up", "--name", "second")
         code, _, err = self.cli("kubectl", "get", "nodes")
         self.assertEqual(code, 1)
-        self.assertIn("no server of jdub-a is running", err)
+        self.assertIn("no server of jdub-local is running", err)
+        self.assertIn("clusters here: other, second (add --name NAME to pick one)", err)
+
+    def test_kubectl_with_no_name_works_on_the_only_cluster_and_says_so_apart_from_kubectl_s_answer(self):
+        """The note goes to the error output, not to what a program reads.
+
+        So the standard output is only kubectl's answer.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.cli
+            self.assertEqual
+            self.assertIn
+            self.assertNotIn
+        """
+        self.cli("up", "--name", "other")
+        code, out, err = self.cli("kubectl", "get", "nodes")
+        self.assertEqual(code, 0)
+        self.assertIn("other-node-1", out)
+        self.assertNotIn("only cluster", out)
+        self.assertEqual(err, "no cluster named jdub-local is here: using other, the only cluster on this computer ('--name NAME' picks another)\n")
+
+    def test_status_with_no_name_uses_the_only_cluster_and_its_json_stays_json(self):
+        """The text form says so in the text; the JSON form keeps the note off the standard output.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.cli
+            self.assertEqual
+            json.loads - parses JSON text
+            self.assertTrue
+            self.assertIn
+        """
+        self.cli("up", "--name", "other")
+        code, out, err = self.cli("status", "--json")
+        self.assertEqual((code, json.loads(out)["cluster"], err.count("using other")), (0, "other", 1))
+        code, out, _ = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("no cluster named jdub-local is here: using other"))
+        self.assertIn("cluster other:", out)
+
+    def test_down_follows_the_only_cluster_and_destroy_does_not(self):
+        """down works on the only cluster there is; destroy lists the clusters and removes nothing.
+
+        down is harmless; removing a cluster that was not named is not.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.cli
+            self.assertEqual
+            self.assertIn
+        """
+        self.cli("up", "--name", "other")
+        code, out, _ = self.cli("down")
+        self.assertEqual(code, 0)
+        self.assertIn("using other", out)
+        self.assertIn("'jdub up --name other' starts them again", out)
+        code, out, _ = self.cli("destroy", "--purge", "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("there is no cluster jdub-local: nothing to remove; clusters here: other (add --name NAME to pick one)", out)
+        self.assertEqual(self.cli("destroy", "--purge", "--yes", "--name", "other")[0], 0)
+        self.assertEqual(self.cli("clusters")[1], "no clusters on this computer: 'jdub up' makes one\n")
+
+    def test_up_makes_the_cluster_of_the_profile_even_when_another_is_here(self):
+        """up never takes another cluster's place.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.cli
+            json.loads - parses JSON text
+            self.assertEqual
+        """
+        self.cli("up", "--name", "other")
+        self.cli("up")
+        names = [row["name"] for row in json.loads(self.cli("clusters", "--json")[1])["clusters"]]
+        self.assertEqual(names, ["jdub-local", "other"])
+
+    def test_clusters_lists_what_is_here_as_text_and_as_json(self):
+        """clusters lists each cluster with its shape and state, as text and as JSON.
+
+        A * marks the cluster that a command with no name works on.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            self.cli
+            json.loads - parses JSON text
+        """
+        self.assertEqual(self.cli("clusters"), (0, "no clusters on this computer: 'jdub up' makes one\n", ""))
+        self.assertEqual(json.loads(self.cli("clusters", "--json")[1]), {"clusters": []})
+        self.cli("up")
+        self.cli("up", "--profile", "local-dev", "--name", "dev")
+        code, out, err = self.cli("clusters")
+        self.assertEqual((code, err), (0, ""))
+        rows = [line.split() for line in out.splitlines()]
+        self.assertEqual(rows, [["NAME", "PROFILE", "NODES", "STATE"], ["dev", "local-dev", "3/3", "running"], ["*", "jdub-local", "standard", "1/1", "running"],
+                                ["*", "is", "the", "cluster", "that", "a", "command", "works", "on", "when", "it", "is", "given", "no", "--name"]])
+        listed = json.loads(self.cli("clusters", "--json")[1])["clusters"]
+        self.assertEqual([(r["name"], r["profile"], r["nodes"], r["expected"], r["state"], r["current"]) for r in listed],
+                         [("dev", "local-dev", 3, 3, "running", False), ("jdub-local", "standard", 1, 1, "running", True)])
 
     def test_the_runtime_option_before_the_command(self):
         """--runtime goes before kubectl and is JDUB's; what follows is not.
@@ -412,7 +527,7 @@ class KubectlTests(Base):
         """
         code, _, err = self.lab.cli("--runtime", "fake", "kubectl", "get", "nodes", "--help")
         self.assertEqual(code, 1)
-        self.assertEqual(err, "jdub: kubectl failed: no server of jdub-a is running: start it with 'jdub up'\n")
+        self.assertEqual(err, "jdub: kubectl failed: no server of jdub-local is running: start it with 'jdub up'\n")
 
     def test_splitting(self):
         """The words JDUB reads, and the words kubectl gets.
@@ -470,7 +585,7 @@ class MeasureTests(Base):
         """
         code, _, err = self.cli("measure")
         self.assertEqual(code, 1)
-        self.assertEqual(err, "jdub: measure failed: no machine of jdub-a is running, so there is nothing to measure: start it with 'jdub up'\n")
+        self.assertEqual(err, "jdub: measure failed: no machine of jdub-local is running, so there is nothing to measure: start it with 'jdub up'\n")
 
 
 class SeedTests(Base):

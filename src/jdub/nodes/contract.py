@@ -99,6 +99,18 @@ class Nodes:
         """
         raise NotImplementedError
 
+    def clusters(self) -> List[str]:
+        """List the clusters that have machines on this computer, running or not.
+
+        Inputs:
+            None.
+        Returns:
+            Their names, sorted. A cluster whose machines are all removed is not listed, even when its disks are kept.
+        Calls:
+            None.
+        """
+        raise NotImplementedError
+
     def start(self, cluster: str, names: Optional[Sequence[str]] = None) -> List[Machine]:
         """Start machines that are stopped.
 
@@ -234,12 +246,14 @@ def check_contract(adapter: Nodes, cluster: str, specs: Sequence[Spec]) -> List[
         bad.append("making the same machines twice must change nothing")
     if adapter.machines(cluster + "-other"):
         bad.append("a cluster must not see the machines of another cluster")
+    if cluster not in adapter.clusters() or cluster + "-other" in adapter.clusters():
+        bad.append("clusters must list the cluster that has machines, and no cluster that has none")
     first = made[0]
     said = adapter.run(first, ["echo", "hi"])
     if said.code != 0 or "hi" not in said.out:
         bad.append(f"run: echo hi gave code {said.code} and {said.out!r}")
-    adapter.put(first, "/tmp/jdub-contract", b"data")
-    if adapter.run(first, ["cat", "/tmp/jdub-contract"]).out != "data":
+    adapter.put(first, "/tmp/jdub-contract", b"data")    # noqa: S108  (a path inside the machine under test, not on this computer)
+    if adapter.run(first, ["cat", "/tmp/jdub-contract"]).out != "data":    # noqa: S108  (the same path inside the machine)
         bad.append("put and then cat must give back the same bytes")
     used = adapter.usage(cluster)
     if set(used) != set(names) or any(not isinstance(v, int) or v < 0 for v in used.values()):
@@ -262,6 +276,8 @@ def check_contract(adapter: Nodes, cluster: str, specs: Sequence[Spec]) -> List[
     removed = adapter.destroy(cluster)
     if adapter.machines(cluster) or not set(names) <= set(removed) or adapter.disks(cluster) != kept:
         bad.append("destroy without purge must remove the machines and keep the disks")
+    if cluster in adapter.clusters():
+        bad.append("a cluster whose machines are all removed must not be listed by clusters, even when its disks are kept")
     if [m.name for m in adapter.create(cluster, specs)] != names or adapter.disks(cluster) != kept:
         bad.append("making the machines again must reuse the disks that were kept")
     adapter.destroy(cluster, purge=True)

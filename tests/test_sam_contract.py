@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from tests import support
-from jdub import VERSION, cli
+from jdub import VERSION, cli, profile
 
 REPO = support.REPO
 JDUB = REPO / "jdub"
@@ -33,7 +33,7 @@ cfg = settings.load_settings(env=env, files=[])
 out = {"command": cfg["JDUB_COMMAND"], "calls": [], "words": {a: helm.words(a, cfg, "PROJECT") for a in helm.SETTINGS}}
 for action in plan["actions"]:
     got = helm.call(action, cfg, project=plan["project"] if action == "test" else "", env=env)
-    out["calls"].append({"action": action, "ok": got.ok, "text": got.text, "value": got.value, "more": got.more, "data": got.data})
+    out["calls"].append({"action": action, "ok": got.ok, "text": got.text, "value": got.value, "more": got.more, "data": got.data, "later": getattr(got, "later", False)})
 out["state"] = helm.state(cfg, env)
 if plan.get("page"):
     folder = docs.installed(cfg, env)
@@ -261,9 +261,9 @@ class ContractTests(unittest.TestCase):
             self.assertIsInstance
         """
         data = json.loads(self.raw["status"].stdout)
-        for key in ("cluster", "profile", "variant", "state", "ready", "serving", "nodes", "services", "kubeconfig", "seed", "version", "milestone"):
+        for key in ("cluster", "profile", "state", "ready", "serving", "nodes", "services", "kubeconfig", "seed", "version", "milestone"):
             self.assertIn(key, data)
-        self.assertEqual((data["profile"], data["variant"], data["version"]), ("A", "A1", VERSION))
+        self.assertEqual((data["profile"], data["version"]), ("standard", VERSION))
         self.assertIsInstance(data, dict)
         self.assertEqual(self.raw["status"].stderr, "")
 
@@ -330,9 +330,10 @@ class ContractTests(unittest.TestCase):
             self.assertIn('class="ext"', tag)
 
     def test_what_is_not_built_yet_is_said_in_one_line(self):
-        """'open pipeline' and 'test run' end with 1 and give one error line with command and milestone.
+        """'open pipeline' and 'test run' end with 69 and give one error line with command and milestone.
 
-        They print nothing else.
+        They print nothing else. 69 is what SAM reads as "this JDUB does not have that yet": it says so in plain words and does not take it
+        for a failure of the cluster or of the app.
 
         Inputs:
             None.
@@ -347,16 +348,20 @@ class ContractTests(unittest.TestCase):
         for name, word, milestone in (("pipeline", "open", "M2"), ("test", "test", "M9")):
             done = self.raw[name]
             lines = done.stderr.splitlines()
-            self.assertEqual((done.returncode, done.stdout, len(lines)), (1, "", 1), name)
+            self.assertEqual((done.returncode, done.stdout, len(lines)), (69, "", 1), name)
             self.assertTrue(lines[0].startswith(f"jdub: {word} failed: "), lines[0])
             self.assertIn(f"milestone {milestone}", lines[0])
         found = self.call["pipeline"][0]
         self.assertFalse(found["ok"])
-        self.assertTrue(found["text"].startswith("jdub could not say where the pipeline is: jdub: open failed: "), found["text"])
+        self.assertTrue(found["later"], "SAM reads the exit status as a command of a later milestone")
+        self.assertTrue(found["text"].startswith("This JDUB does not have that yet: the pipeline arrives with milestone M2"), found["text"])
+        self.assertTrue(found["value"].startswith("the pipeline arrives with milestone M2"), "the reason, without the words 'jdub: open failed: '")
         found = self.call["test"][0]
         self.assertFalse(found["ok"])
-        self.assertTrue(found["text"].startswith("the app did not come up on JDUB: jdub: test failed: "), found["text"])
-        self.assertIn("milestone M9", found["text"])
+        self.assertTrue(found["later"], "an app test that JDUB does not have yet is not an app that failed")
+        self.assertTrue(found["text"].startswith("This JDUB does not have that yet: testing an app on the cluster arrives with milestone M9"), found["text"])
+        for name in ("up", "docs", "version"):
+            self.assertFalse(any(call["later"] for call in self.call[name]), f"{name} is built, so it is never said to be of a later milestone")
 
     def test_an_unknown_command_exits_with_2(self):
         """A command that does not exist ends with 2 and the usage is on the error output.
@@ -402,7 +407,9 @@ class ContractTests(unittest.TestCase):
                 continue
             args = parser.parse_args(given)
             self.assertEqual(args.command, given[0], action)
-        self.assertEqual(parser.parse_args(words["up"]).profile, "A")
+        self.assertEqual(parser.parse_args(words["up"]).profile, "standard")
+        self.assertEqual(profile.ALIASES["A"], "standard", "a SAM made before the rename still asks for A")
+        self.assertEqual(parser.parse_args(["up", "--profile", "A"]).profile, "A")
         self.assertTrue(parser.parse_args(words["pipeline"]).show)
         self.assertEqual(parser.parse_args(words["test"]).project, "PROJECT")
         self.assertTrue(parser.parse_args(words["test"]).json)
@@ -423,7 +430,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.sam["command"], str(self.lab.path / "bin" / "jdub"))
 
     def test_the_pipeline_is_the_one_sam_has(self):
-        """The two files of the shared pipeline are the ones SAM has now.
+        """The file of the shared pipeline is the one SAM has now.
 
         Line ends do not count.
 
@@ -434,7 +441,7 @@ class ContractTests(unittest.TestCase):
         Calls:
             self.assertEqual
         """
-        for name in ("pipeline.env", "ci-tools.lock"):
+        for name in ("pipeline.env",):
             theirs = (SAM / "vars" / name).read_bytes().replace(b"\r\n", b"\n")
             mine = (REPO / "pipelines" / "shared" / name).read_bytes().replace(b"\r\n", b"\n")
             self.assertEqual(mine, theirs, f"SAM's {name} has changed: take it over by copying it into pipelines/shared, update pipelines/definition.yaml "

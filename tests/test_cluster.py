@@ -54,7 +54,7 @@ class SpecTests(unittest.TestCase):
         """Ask for the machines of a variant.
 
         Inputs:
-            variant: A1 or A3.
+            variant: standard or local-dev.
             cgroup: the cgroup version the runtime reports (empty: it did not say).
         Returns:
             The Specs.
@@ -66,7 +66,7 @@ class SpecTests(unittest.TestCase):
         return cluster.server_specs(profiles.load(self.lab.cfg, variant), self.lab.cfg, self.lock, "tok", seed.airgap_path(self.lab.cfg), cgroup)
 
     def test_one_node(self):
-        """A1 is one k3s server that starts its own cluster, with the parts the platform replaces switched off.
+        """standard is one k3s server that starts its own cluster, with the parts the platform replaces off.
 
         Inputs:
             None.
@@ -78,10 +78,10 @@ class SpecTests(unittest.TestCase):
             self.lock.image - Give the name a container is made from: repository and tag.
             self.assertIn
         """
-        (one,) = self.specs("A1")
-        self.assertEqual((one.name, one.role, one.image), ("jdub-a-node-1", "server", self.lock.image("k3s")))
+        (one,) = self.specs("standard")
+        self.assertEqual((one.name, one.role, one.image), ("jdub-local-node-1", "server", self.lock.image("k3s")))
         self.assertEqual(one.command[0], "server")
-        for word in ("--write-kubeconfig-mode=644", "--tls-san=127.0.0.1", "--tls-san=localhost", "--tls-san=jdub-a-node-1", "--node-name=jdub-a-node-1",
+        for word in ("--write-kubeconfig-mode=644", "--tls-san=127.0.0.1", "--tls-san=localhost", "--tls-san=jdub-local-node-1", "--node-name=jdub-local-node-1",
                      "--disable=traefik", "--disable=servicelb", "--disable=metrics-server"):
             self.assertIn(word, one.command)
         self.assertEqual([w for w in one.command if w.startswith(("--cluster-init", "--server="))], [])
@@ -101,7 +101,7 @@ class SpecTests(unittest.TestCase):
             self.assertEqual
             seed.airgap_path
         """
-        (one,) = self.specs("A1")
+        (one,) = self.specs("standard")
         self.assertEqual([(f.path, f.source, f.data) for f in one.files], [(AIRGAP, str(seed.airgap_path(self.lab.cfg)), b"")])
         self.assertEqual([(d.name, d.path) for d in one.disks], [("data", "/var/lib/rancher/k3s")])
         self.assertEqual(one.ports, (("127.0.0.1", 6443, 6443),))
@@ -128,20 +128,20 @@ class SpecTests(unittest.TestCase):
             self.assertGreater
             DROPIN.rsplit
         """
-        for variant in ("A1", "A3"):
+        for variant in ("standard", "local-dev"):
             for node in self.specs(variant, "1"):
                 self.assertEqual([f.path for f in node.files], [AIRGAP, DROPIN])
-        drop = self.specs("A1", "1")[0].files[1]
+        drop = self.specs("standard", "1")[0].files[1]
         self.assertEqual(yamlish.loads(drop.data.decode("utf-8")), {"apiVersion": "kubelet.config.k8s.io/v1beta1", "kind": "KubeletConfiguration", "failCgroupV1": False})
         self.assertEqual((drop.source, drop.mode), ("", 0o644))
         self.assertTrue(DROPIN.endswith(".conf"))
         self.assertGreater(DROPIN.rsplit("/", 1)[1], "00-k3s-defaults.conf")
         for known in ("2", ""):
-            for node in self.specs("A3", known):
+            for node in self.specs("local-dev", known):
                 self.assertEqual([f.path for f in node.files], [AIRGAP])
 
     def test_three_nodes_join_the_first(self):
-        """A3 is three servers: the first starts etcd and the others join it by name.
+        """local-dev is three servers: the first starts etcd and the others join it by name.
 
         Each publishes its own port.
 
@@ -155,11 +155,11 @@ class SpecTests(unittest.TestCase):
             self.assertIn
             self.assertNotIn
         """
-        first, second, third = self.specs("A3")
-        self.assertEqual([s.name for s in (first, second, third)], ["jdub-a-node-1", "jdub-a-node-2", "jdub-a-node-3"])
+        first, second, third = self.specs("local-dev")
+        self.assertEqual([s.name for s in (first, second, third)], ["jdub-local-node-1", "jdub-local-node-2", "jdub-local-node-3"])
         self.assertIn("--cluster-init", first.command)
         for other in (second, third):
-            self.assertIn("--server=https://jdub-a-node-1:6443", other.command)
+            self.assertIn("--server=https://jdub-local-node-1:6443", other.command)
             self.assertNotIn("--cluster-init", other.command)
         self.assertEqual([s.ports for s in (first, second, third)],
                          [(("127.0.0.1", 6443, 6443),), (("127.0.0.1", 6444, 6443),), (("127.0.0.1", 6445, 6443),)])
@@ -180,7 +180,7 @@ class SpecTests(unittest.TestCase):
             self.assertEqual
         """
         self.lab.cfg.values.update({"JDUB_K3S_DISABLE": "traefik", "JDUB_K3S_ARGS": "--kube-apiserver-arg=v=2", "JDUB_API_PORT": "7443"})
-        (one,) = self.specs("A1")
+        (one,) = self.specs("standard")
         self.assertIn("--disable=traefik", one.command)
         self.assertNotIn("--disable=servicelb", one.command)
         self.assertIn("--kube-apiserver-arg=v=2", one.command)
@@ -265,7 +265,7 @@ class Answers:
 class ProbeTests(unittest.TestCase):
     """Asking kubectl inside a node, and keeping what it said when it failed."""
 
-    NODE = Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))
+    NODE = Machine("jdub-local-node-1", "server", "running", "", Access("exec", "jdub-local-node-1"))
 
     def test_an_answer_comes_back_with_nothing_said(self):
         """A command that worked gives its output and no error words.
@@ -283,10 +283,10 @@ class ProbeTests(unittest.TestCase):
             cluster.probe
             cluster.kubectl
         """
-        said = Answers(Result(0, "jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", "WARN something\n"))
-        self.assertEqual(cluster.probe(said, self.NODE, ["get", "nodes"], 7), ("jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", ""))
+        said = Answers(Result(0, "jdub-local-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", "WARN something\n"))
+        self.assertEqual(cluster.probe(said, self.NODE, ["get", "nodes"], 7), ("jdub-local-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n", ""))
         self.assertEqual(said.asked, [(["kubectl", "get", "nodes"], 7)])
-        self.assertEqual(cluster.kubectl(said, self.NODE, ["get", "nodes"]), "jdub-a-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n")
+        self.assertEqual(cluster.kubectl(said, self.NODE, ["get", "nodes"]), "jdub-local-node-1   Ready   control-plane   1m   v1.36.6+k3s1\n")
 
     def test_a_failure_keeps_its_error_words_first_then_its_output_then_its_code(self):
         """The error text is kept; without it the output; without that the exit code.
@@ -352,7 +352,7 @@ class Scripted:
             Machine
             Access
         """
-        return [Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))]
+        return [Machine("jdub-local-node-1", "server", "running", "", Access("exec", "jdub-local-node-1"))]
 
     def run(self, machine, argv, timeout=60, stdin=None):
         """Answer a command.
@@ -373,7 +373,7 @@ class Scripted:
 class ViewWordsTests(unittest.TestCase):
     """What view keeps of the words kubectl gave when the cluster did not answer."""
 
-    ROWS = "jdub-a-node-1   Ready   control-plane,etcd   1m   v1.36.6+k3s1\n"
+    ROWS = "jdub-local-node-1   Ready   control-plane,etcd   1m   v1.36.6+k3s1\n"
 
     def seen(self, ready):
         """Ask for the view of a server that lists its nodes and answers /readyz as given.
@@ -402,7 +402,7 @@ class ViewWordsTests(unittest.TestCase):
             if words[:2] == ["get", "--raw"]:
                 return ready
             return Result(0, "1", "")
-        return cluster.view(Scripted(answer), "jdub-a-cluster")
+        return cluster.view(Scripted(answer), "jdub-local-cluster")
 
     def test_an_answer_that_is_ok_says_nothing(self):
         """With 'ok' from /readyz the cluster is serving and there is nothing said.
@@ -542,6 +542,23 @@ class ReasonTests(unittest.TestCase):
         self.assertNotIn("destroy", said)
         self.assertEqual(cluster.advice(WAITING), said)
 
+    def test_the_advice_names_the_cluster_when_it_is_not_the_profile_s_own(self):
+        """A cluster that is not the profile's own gets commands that name it.
+
+        A cluster called test is told to run 'jdub up --name test', not 'jdub up', which would make another cluster.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertIn
+            cluster.advice
+        """
+        self.assertIn("'jdub up --name test' starts it again", cluster.advice("\n".join(NO_ROUTE_LOG), "test"))
+        self.assertIn("'jdub destroy --name test' and then 'jdub up --name test'", cluster.advice("\n".join(REAL), "test"))
+        self.assertIn("'jdub destroy --purge --name test' and then 'jdub up --name test'", cluster.advice("\n".join(support.STALL_LOG), "test"))
+
     def test_the_advice_is_given_for_cgroup_v1_and_for_nothing_else(self):
         """The cgroup v1 refusal gets the way out; any other log gets no advice.
 
@@ -582,13 +599,13 @@ class ReasonTests(unittest.TestCase):
             self.assertEqual
             self.assertNotIn
         """
-        node = Machine("jdub-a-node-1", "server", "stopped", "", Access("exec", "jdub-a-node-1"))
-        text = cluster.account(Talks("\n".join(REAL)), node, "jdub-a-node-1 stopped by itself.")
-        marks = ["jdub-a-node-1 stopped by itself.", "What it said:", ERROR, SHUTDOWN, "The last lines of jdub-a-node-1:", "'jdub destroy' and then 'jdub up'"]
+        node = Machine("jdub-local-node-1", "server", "stopped", "", Access("exec", "jdub-local-node-1"))
+        text = cluster.account(Talks("\n".join(REAL)), node, "jdub-local-node-1 stopped by itself.")
+        marks = ["jdub-local-node-1 stopped by itself.", "What it said:", ERROR, SHUTDOWN, "The last lines of jdub-local-node-1:", "'jdub destroy' and then 'jdub up'"]
         self.assertLess(*[text.index(marks[0]), text.index(marks[1])])
         positions = [text.index(mark) for mark in marks]
         self.assertEqual(positions, sorted(positions))
-        tail = text.split("The last lines of jdub-a-node-1:\n", 1)[1].split("\nThat is Kubernetes", 1)[0]
+        tail = text.split("The last lines of jdub-local-node-1:\n", 1)[1].split("\nThat is Kubernetes", 1)[0]
         self.assertEqual(len(tail.splitlines()), 8)
         self.assertNotIn("Error: failed to validate", tail)
         self.assertEqual(text.count("Error: failed to validate kubelet configuration"), 1)         # the ERROR line, once: it is not repeated among the last lines
@@ -611,9 +628,9 @@ class ReasonTests(unittest.TestCase):
             self.assertEqual
             self.assertNotIn
         """
-        node = Machine("jdub-a-node-1", "server", "running", "", Access("exec", "jdub-a-node-1"))
+        node = Machine("jdub-local-node-1", "server", "running", "", Access("exec", "jdub-local-node-1"))
         text = cluster.account(Talks("\n".join(REAL)), node, "it was not ready.", "WARN[0000] first words\n\nError: second words\n")
-        self.assertEqual(text.splitlines()[:5], ["it was not ready.", "What kubectl said inside jdub-a-node-1:", "  WARN[0000] first words", "  Error: second words", "What it said:"])
+        self.assertEqual(text.splitlines()[:5], ["it was not ready.", "What kubectl said inside jdub-local-node-1:", "  WARN[0000] first words", "  Error: second words", "What it said:"])
         self.assertNotIn("What kubectl said", cluster.account(Talks("\n".join(REAL)), node, "it was not ready."))
 
     def test_a_log_with_no_reason_and_no_known_cause_is_only_its_last_lines(self):
@@ -630,8 +647,133 @@ class ReasonTests(unittest.TestCase):
             cluster.account
             Talks - An adapter that only has a log to read, as the node of a test has.
         """
-        node = Machine("jdub-a-node-1", "server", "running", "172.28.0.2", Access("exec", "jdub-a-node-1"))
-        self.assertEqual(cluster.account(Talks("one\ntwo"), node, "It is slow."), "It is slow.\nThe last lines of jdub-a-node-1:\none\ntwo")
+        node = Machine("jdub-local-node-1", "server", "running", "172.28.0.2", Access("exec", "jdub-local-node-1"))
+        self.assertEqual(cluster.account(Talks("one\ntwo"), node, "It is slow."), "It is slow.\nThe last lines of jdub-local-node-1:\none\ntwo")
+
+    def test_a_node_that_lost_its_lease_because_etcd_was_slow_is_explained(self):
+        """The lines of the first real three-node start give the reason and the step that starts again.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            cluster.reasons
+            cluster.advice
+            self.assertIn
+            self.assertNotIn
+        """
+        self.assertEqual(cluster.reasons("\n".join(support.STALL_LOG)), [support.STALL_LOG[-1]])
+        said = cluster.advice("\n".join(support.STALL_LOG))
+        for word in ("etcd answered too slowly", "'jdub destroy --purge'", "one at a time", "docs/TROUBLESHOOTING.md"):
+            self.assertIn(word, said)
+        self.assertEqual(cluster.advice("\n".join([RETRY, QUOTAS, AFTER, CGROUP2])), "")
+        self.assertNotIn("etcd answered too slowly", cluster.advice("\n".join(REAL)))
+
+    def test_the_account_of_a_slow_etcd_has_the_reason_the_last_lines_and_the_step(self):
+        """The reason comes first, then the last lines, then what to do.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Machine
+            Access
+            cluster.account
+            Talks - An adapter that only has a log to read, as the node of a test has.
+            self.assertEqual
+        """
+        node = Machine("jdub-local-node-1", "server", "stopped", "", Access("exec", "jdub-local-node-1"))
+        text = cluster.account(Talks("\n".join(support.STALL_LOG)), node, "jdub-local-node-1 stopped by itself.")
+        marks = ["jdub-local-node-1 stopped by itself.", "What it said:", "The last lines of jdub-local-node-1:", "etcd answered too slowly"]
+        positions = [text.index(mark) for mark in marks]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(text.count("leaderelection lost/stopped"), 2)         # as the reason, and again among the last lines
+
+
+class Several:
+    """An adapter with a log for each machine, as a cluster of servers has."""
+
+    def __init__(self, logs):
+        """Keep the logs.
+
+        Inputs:
+            logs: the log of each machine, by name.
+        Returns:
+            Nothing.
+        Calls:
+            None.
+        """
+        self.by_name = logs
+
+    def logs(self, machine, tail=20):
+        """Give the last lines of one machine, as an adapter does.
+
+        Inputs:
+            machine: the machine.
+            tail: how many lines.
+        Returns:
+            The text, empty for a machine that has written nothing.
+        Calls:
+            self.by_name.get - Give one setting as text.
+        """
+        return "\n".join(self.by_name.get(machine.name, "").splitlines()[-tail:])
+
+
+class BesideTests(unittest.TestCase):
+    """What the other servers said, when one has stopped."""
+
+    def servers(self):
+        """Make three servers: the first stopped, the second running, the third never started.
+
+        Inputs:
+            None.
+        Returns:
+            The three machines.
+        Calls:
+            Machine
+            Access
+        """
+        return [Machine(f"jdub-local-node-{n}", "server", state, "", Access("exec", f"jdub-local-node-{n}")) for n, state in ((1, "stopped"), (2, "running"), (3, "stopped"))]
+
+    def test_the_last_lines_of_the_servers_that_wrote_something_are_shown(self):
+        """The second server's last six lines are shown, and those of the first and the third are not.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.servers - Make three servers: the first stopped, the second running, the third never started.
+            cluster.beside
+            Several - An adapter with a log for each machine, as a cluster of servers has.
+            self.assertEqual
+            self.assertNotIn
+        """
+        servers = self.servers()
+        said = cluster.beside(Several({"jdub-local-node-1": "one", "jdub-local-node-2": "\n".join(f"line {n}" for n in range(1, 9))}), servers, servers[0])
+        self.assertEqual(said, "\nThe last lines of jdub-local-node-2 (running):\n" + "\n".join(f"line {n}" for n in range(3, 9)))
+        self.assertNotIn("node-3", said)
+        self.assertNotIn("node-1", said)
+
+    def test_nothing_is_added_when_no_other_server_wrote_anything(self):
+        """A cluster of one, or servers that never started, add nothing to the error.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.servers - Make three servers: the first stopped, the second running, the third never started.
+            self.assertEqual
+            cluster.beside
+            Several - An adapter with a log for each machine, as a cluster of servers has.
+        """
+        servers = self.servers()
+        self.assertEqual(cluster.beside(Several({"jdub-local-node-1": "one"}), servers, servers[0]), "")
+        self.assertEqual(cluster.beside(Several({}), servers[:1], servers[0]), "")
 
 
 class SecretsTests(unittest.TestCase):
@@ -743,11 +885,11 @@ class RunningTests(unittest.TestCase):
         self.clock = support.Clock()
         self.lines = []
 
-    def make(self, variant="A1", specs_for="", **runtime):
+    def make(self, variant="standard", specs_for="", **runtime):
         """Make the nodes of a variant on a fake runtime.
 
         Inputs:
-            variant: A1 or A3.
+            variant: standard or local-dev.
             specs_for: the cgroup version the nodes are asked for as for ("1" gives them the kubelet's permission, as 'jdub up' does on cgroup v1).
             runtime: arguments of FakeRuntime (ready_after, never_ready, cgroup).
         Returns:
@@ -792,10 +934,10 @@ class RunningTests(unittest.TestCase):
             cluster.view
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3")
+        _, nodes, chosen = self.make("local-dev")
         seen = cluster.view(nodes, chosen.name)
-        self.assertEqual((seen["serving"], seen["ready"], seen["coredns"], seen["via"]), (True, 3, True, "jdub-a-node-1"))
-        self.assertEqual(seen["nodes"], {"jdub-a-node-1": "Ready", "jdub-a-node-2": "Ready", "jdub-a-node-3": "Ready"})
+        self.assertEqual((seen["serving"], seen["ready"], seen["coredns"], seen["via"]), (True, 3, True, "jdub-local-node-1"))
+        self.assertEqual(seen["nodes"], {"jdub-local-node-1": "Ready", "jdub-local-node-2": "Ready", "jdub-local-node-3": "Ready"})
 
     def test_view_with_one_node_stopped(self):
         """Two of three still answer, and the answer comes through a node that is up.
@@ -809,11 +951,11 @@ class RunningTests(unittest.TestCase):
             cluster.view
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3")
-        nodes.stop(chosen.name, ["jdub-a-node-1"])
+        _, nodes, chosen = self.make("local-dev")
+        nodes.stop(chosen.name, ["jdub-local-node-1"])
         seen = cluster.view(nodes, chosen.name)
-        self.assertEqual((seen["serving"], seen["ready"], seen["via"]), (True, 2, "jdub-a-node-2"))
-        self.assertEqual(seen["nodes"]["jdub-a-node-1"], "NotReady")
+        self.assertEqual((seen["serving"], seen["ready"], seen["via"]), (True, 2, "jdub-local-node-2"))
+        self.assertEqual(seen["nodes"]["jdub-local-node-1"], "NotReady")
 
     def test_view_without_a_quorum(self):
         """With two of three stopped nothing answers, and that is reported as 'not serving'.
@@ -829,8 +971,8 @@ class RunningTests(unittest.TestCase):
             cluster.view
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3")
-        nodes.stop(chosen.name, ["jdub-a-node-1", "jdub-a-node-2"])
+        _, nodes, chosen = self.make("local-dev")
+        nodes.stop(chosen.name, ["jdub-local-node-1", "jdub-local-node-2"])
         seen = cluster.view(nodes, chosen.name)
         self.assertEqual((seen["serving"], seen["ready"], seen["nodes"], seen["via"]), (False, 0, {}, ""))
 
@@ -847,9 +989,9 @@ class RunningTests(unittest.TestCase):
             cluster.view
             self.assertIn
         """
-        _, nodes, chosen = self.make("A3")
+        _, nodes, chosen = self.make("local-dev")
         self.assertEqual(cluster.view(nodes, chosen.name)["said"], "")
-        nodes.stop(chosen.name, ["jdub-a-node-1", "jdub-a-node-2"])
+        nodes.stop(chosen.name, ["jdub-local-node-1", "jdub-local-node-2"])
         self.assertIn("The connection to the server 127.0.0.1:6443 was refused", cluster.view(nodes, chosen.name)["said"])
 
     def test_view_of_nothing(self):
@@ -916,8 +1058,8 @@ class RunningTests(unittest.TestCase):
             self.wait - Wait for the cluster with the test's clock.
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3")
-        nodes.stop(chosen.name, ["jdub-a-node-1", "jdub-a-node-2"])
+        _, nodes, chosen = self.make("local-dev")
+        nodes.stop(chosen.name, ["jdub-local-node-1", "jdub-local-node-2"])
         with self.assertRaises(JdubError):
             self.wait(nodes, chosen)
         self.assertEqual(self.lines, ["waiting for the cluster: the API does not answer yet"])
@@ -943,7 +1085,7 @@ class RunningTests(unittest.TestCase):
             self.wait(nodes, chosen)
         text = str(caught.exception)
         self.assertIn("was not ready after 30 seconds (waiting for the cluster: 0 of 1 node(s) ready, cluster DNS not up yet)", text)
-        self.assertIn("(fake log of jdub-a-node-1)", text)
+        self.assertIn("(fake log of jdub-local-node-1)", text)
         self.assertIn("It is still there", text)
         self.assertGreaterEqual(self.clock.now, 30)
 
@@ -971,7 +1113,7 @@ class RunningTests(unittest.TestCase):
             self.wait(nodes, chosen)
         text = str(caught.exception)
         self.assertLess(self.clock.now, 10)
-        self.assertIn("jdub-a-node-1 stopped by itself, so the cluster cannot become ready (waiting for the cluster: the API does not answer yet).", text)
+        self.assertIn("jdub-local-node-1 stopped by itself, so the cluster cannot become ready (waiting for the cluster: the API does not answer yet).", text)
         self.assertIn("What it said:\n  Error: failed to validate kubelet configuration, error: kubelet is configured to not run on a host using cgroup v1.", text)
         self.assertIn("'jdub destroy' and then 'jdub up'", text)
         self.assertIn("It is left as it is: 'jdub status' shows how it is", text)
@@ -990,7 +1132,7 @@ class RunningTests(unittest.TestCase):
             self.wait - Wait for the cluster with the test's clock.
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3", specs_for="1", cgroup="1")
+        _, nodes, chosen = self.make("local-dev", specs_for="1", cgroup="1")
         self.wait(nodes, chosen)
         self.assertEqual(self.lines, ["waiting for the cluster: 3 of 3 node(s) ready"])
 
@@ -1008,11 +1150,11 @@ class RunningTests(unittest.TestCase):
             self.assertIn
             self.assertLess
         """
-        _, nodes, chosen = self.make("A3")
-        nodes.stop(chosen.name, ["jdub-a-node-2"])
+        _, nodes, chosen = self.make("local-dev")
+        nodes.stop(chosen.name, ["jdub-local-node-2"])
         with self.assertRaises(JdubError) as caught:
             self.wait(nodes, chosen)
-        self.assertIn("jdub-a-node-2 stopped by itself", str(caught.exception))
+        self.assertIn("jdub-local-node-2 stopped by itself", str(caught.exception))
         self.assertIn("(waiting for the cluster: 2 of 3 node(s) ready)", str(caught.exception))
         self.assertLess(self.clock.now, 10)
 
@@ -1028,8 +1170,8 @@ class RunningTests(unittest.TestCase):
             self.wait - Wait for the cluster with the test's clock.
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3")
-        nodes.stop(chosen.name, ["jdub-a-node-1"])
+        _, nodes, chosen = self.make("local-dev")
+        nodes.stop(chosen.name, ["jdub-local-node-1"])
         self.wait(nodes, chosen, expect=2)
         self.assertEqual(self.lines, ["waiting for the cluster: 2 of 2 node(s) ready"])
 
@@ -1048,8 +1190,8 @@ class RunningTests(unittest.TestCase):
             self.wait - Wait for the cluster with the test's clock.
             self.assertEqual
         """
-        _, nodes, chosen = self.make("A3", ready_after=1)
-        nodes.stop(chosen.name, ["jdub-a-node-1"])
+        _, nodes, chosen = self.make("local-dev", ready_after=1)
+        nodes.stop(chosen.name, ["jdub-local-node-1"])
         self.wait(nodes, chosen, expect=2)
         self.assertEqual(self.clock.now, 1)
         self.assertEqual(self.lines, ["waiting for the cluster: 0 of 2 node(s) ready, cluster DNS not up yet", "waiting for the cluster: 2 of 2 node(s) ready"])
@@ -1079,8 +1221,8 @@ class RunningTests(unittest.TestCase):
         text = str(caught.exception)
         self.assertGreaterEqual(self.clock.now, 30)
         self.assertIn("the cluster was not ready after 30 seconds (waiting for the cluster: the API does not answer yet).\n"
-                      "What kubectl said inside jdub-a-node-1:\n  Error: unable to read the kubeconfig\n  did you start the server with --write-kubeconfig-mode?\n", text)
-        self.assertLess(text.index("What kubectl said"), text.index("The last lines of jdub-a-node-1:"))
+                      "What kubectl said inside jdub-local-node-1:\n  Error: unable to read the kubeconfig\n  did you start the server with --write-kubeconfig-mode?\n", text)
+        self.assertLess(text.index("What kubectl said"), text.index("The last lines of jdub-local-node-1:"))
         self.assertNotIn("stopped by itself", text)
         self.assertEqual(self.lines, ["waiting for the cluster: the API does not answer yet"])
 
@@ -1099,7 +1241,7 @@ class RunningTests(unittest.TestCase):
             self.assertIn
         """
         rt, nodes, chosen = self.make(never_ready=True)
-        rt.state["containers"]["jdub-a-node-1"]["log"] = list(REAL)
+        rt.state["containers"]["jdub-local-node-1"]["log"] = list(REAL)
         with self.assertRaises(JdubError) as caught:
             self.wait(nodes, chosen)
         text = str(caught.exception)
@@ -1124,11 +1266,11 @@ class RunningTests(unittest.TestCase):
             self.assertEqual
         """
         _, nodes, chosen = self.make()
-        text = cluster.kubeconfig(nodes, chosen.name, "jdub-a")
+        text = cluster.kubeconfig(nodes, chosen.name, "jdub-local")
         self.assertIn("server: https://127.0.0.1:6443", text)
         self.assertNotIn("default", text)
-        self.assertEqual(text.count("jdub-a"), 6)
-        self.assertIn("current-context: jdub-a", text)
+        self.assertEqual(text.count("jdub-local"), 6)
+        self.assertIn("current-context: jdub-local", text)
 
     def test_kubeconfig_follows_the_port_setting(self):
         """A changed JDUB_API_PORT is the port in the file.

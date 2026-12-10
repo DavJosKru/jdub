@@ -16,8 +16,9 @@ def collect(ctx: Context) -> Dict[str, Any]:
     Inputs:
         ctx: the context.
     Returns:
-        cluster, profile, variant, shape, logical, substrate, runtime, state (absent, stopped, running, degraded or unknown), ready, serving,
-        nodes, services, kubeconfig, seed, version and milestone. It never raises: a runtime that does not answer is reported as state unknown.
+        cluster, profile, shape, logical, substrate, runtime, state (absent, stopped, running, degraded or unknown), ready, serving,
+        nodes, services, kubeconfig, seed, version, milestone and others (the other clusters on this computer, listed when this one is absent).
+        It never raises: a runtime that does not answer is reported as state unknown.
     Calls:
         seed.status
         cluster.view
@@ -26,9 +27,9 @@ def collect(ctx: Context) -> Dict[str, Any]:
     """
     p = ctx.profile
     data: Dict[str, Any] = {
-        "cluster": p.name, "profile": p.id, "variant": p.variant, "shape": p.label, "logical": p.substrate == "container", "substrate": p.substrate,
+        "cluster": p.name, "profile": p.variant, "shape": p.label, "logical": p.substrate == "container", "substrate": p.substrate,
         "runtime": None, "state": "unknown", "ready": 0, "serving": False, "nodes": {}, "services": {}, "kubeconfig": "",
-        "seed": {}, "version": VERSION, "milestone": MILESTONE, "problem": ""}
+        "seed": {}, "version": VERSION, "milestone": MILESTONE, "problem": "", "others": []}
     try:
         info = ctx.rt.info()
     except JdubError as bad:
@@ -51,6 +52,7 @@ def collect(ctx: Context) -> Dict[str, Any]:
     missing = [role for role in ("registry", "object-store", "dns") if role in _wanted(ctx) and data["services"].get(role) != "running"]
     if not found:
         data["state"] = "absent"
+        data["others"] = [name for name in ctx.nodes.clusters() if name != p.name]
     elif not running:
         data["state"] = "stopped"
     elif data["serving"] and data["ready"] == p.nodes and len(servers) == p.nodes and not missing:
@@ -83,7 +85,7 @@ def render(data: Dict[str, Any]) -> str:
     Calls:
         None.
     """
-    lines = [f"cluster {data['cluster']}: {data['variant']}, {data['shape']}"]
+    lines = [f"cluster {data['cluster']}: {data['profile']}, {data['shape']}"]
     if data["problem"]:
         return "\n".join(lines + [f"state: unknown. {data['problem']}"])
     ready = f"{data['ready']} node(s) ready, API {'answering' if data['serving'] else 'not answering'}" if data["state"] in ("running", "degraded") else ""
@@ -93,6 +95,8 @@ def render(data: Dict[str, Any]) -> str:
         lines.append("nodes: " + ", ".join(f"{name} {state}" for name, state in data["nodes"].items()))
     if data["services"]:
         lines.append("ops host: " + ", ".join(f"{role} {state}" for role, state in data["services"].items()))
+    if data["others"]:
+        lines.append("clusters here: " + ", ".join(data["others"]) + " (add --name NAME to pick one)")
     lines.append(f"kubeconfig: {data['kubeconfig'] or 'none (jdub kubectl works without it)'}")
     lines.append("seed: complete" if data["seed"]["ready"] else
                  "seed: missing " + ", ".join(data["seed"]["missing"]) + " ('jdub seed build' with internet, or 'jdub seed load FOLDER' without)")

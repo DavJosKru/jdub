@@ -15,7 +15,7 @@ A Kubernetes cluster of one node (k3s, running in a container), with three small
 - Docker Desktop (or another Docker, or Podman) installed and running, with at least 4 GB of memory for containers. [Installation](INSTALLATION.md) says how. Podman is supported by the code and has not been tried.
 - Python 3.10 or newer. JDUB is plain Python and needs nothing else installed with it.
 - The JDUB folder, with the file `jdub` in it (`jdub.cmd` on Windows).
-- An internet connection for the first step only. For a computer that never has one, see [Air-gapped operation](AIRGAP.md).
+- An internet connection for the first step only. For a computer that never has one, see [Air-gapped operation](AIRGAP.md), or set JDUB up from a release folder as [Installation](INSTALLATION.md) says.
 
 ## Steps
 
@@ -38,14 +38,14 @@ Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this pa
    You will see lines like these, ending with `cluster ready`:
 
    ```
-   profile: A1: one node (logical), k3s in containers
+   profile: standard: one node (logical), k3s in containers
    container runtime: docker VERSION, cgroup v2, N GB for containers, N processors
    note: the images are pinned by digest only, not scanned or hardened yet (milestone M8)
    starting the ops host: registry, object-store, dns
-   starting jdub-a-node-1
+   starting jdub-local-node-1
    waiting for the cluster: 0 of 1 node(s) ready, cluster DNS not up yet
    waiting for the cluster: 1 of 1 node(s) ready
-   kubeconfig: /home/you/.jdub/jdub-a/kubeconfig
+   kubeconfig: /home/you/.jdub/jdub-local/kubeconfig
    cluster ready
    ```
 
@@ -74,7 +74,9 @@ Open a terminal in the JDUB folder. On Windows, type `jdub.cmd` wherever this pa
    ./jdub destroy --purge
    ```
 
-For a cluster of three nodes that survives the loss of one, use `./jdub up --profile A3`; it needs more memory. [Deployment profiles](PROFILES.md) explains the difference.
+For a cluster of three nodes that survives the loss of one, and that has the shape Development, Staging and Production have, use `./jdub up --profile local-dev`; it needs more memory. [Deployment profiles](PROFILES.md) explains the difference.
+
+To change anything about a cluster (its nodes, its domain, its port, which programs run on it), you write one file in the folder `iac/config` and change nothing else. [Cluster configuration](CONFIG.md) says which file and which lines, and `./jdub config show` lists every value of a cluster with the file it comes from.
 
 ## If it does not work
 

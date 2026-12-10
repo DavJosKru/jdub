@@ -13,7 +13,7 @@ SAMS = {"JDUB_COMMAND", "JDUB_UP_ARGS", "JDUB_PIPELINE_ARGS", "JDUB_DOWN_ARGS", 
 STEPS = ("AIRGAP", "GETTING_STARTED", "INSTALLATION", "WITH_SAM")
 NO_END = {"README", "COMMANDS", "CREDITS", "ROADMAP", "TROUBLESHOOTING", "APPS", "STANDARDS"}
 SHAPE = ["What you will have at the end", "What you need first", "Steps", "If it does not work"]
-WORDS = {"nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23, "twenty-four": 24, "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27, "twenty-eight": 28, "twenty-nine": 29}
+WORDS = {"nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23, "twenty-four": 24, "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27, "twenty-eight": 28, "twenty-nine": 29, "thirty": 30, "thirty-one": 31, "thirty-two": 32, "thirty-three": 33, "thirty-four": 34, "thirty-five": 35, "thirty-six": 36}
 
 
 def guides():
@@ -196,7 +196,7 @@ class CommandTests(unittest.TestCase):
         """
         text = (DOCS / "COMMANDS.md").read_text(encoding="utf-8")
         found = commands_of(cli.make_parser())
-        self.assertEqual(sorted(found), sorted(["up", "down", "destroy", "status", "kubectl", "measure", "seed", "accept", "lint", "docs", "open", "test"]))
+        self.assertEqual(sorted(found), sorted(["up", "down", "destroy", "status", "clusters", "config", "kubectl", "measure", "seed", "accept", "lint", "ci", "tools", "release", "fleet", "docs", "open", "test"]))
         for name, options in found.items():
             self.assertRegex(text, rf"`{name}[ `\[]", f"the command {name} is not in the commands guide")
             for option in options:
@@ -477,6 +477,47 @@ class ShapeTests(unittest.TestCase):
         for title, name, _ in rows:
             first = (DOCS / name).read_text(encoding="utf-8").splitlines()[0]
             self.assertEqual(first, f"# {title}", name)
+
+
+class CreditsTests(unittest.TestCase):
+    """The credits name every program of the tools list once, with its licence, and say what passing a release on asks."""
+
+    def test_every_program_of_the_tools_list_has_one_row_with_a_licence(self):
+        """Every tool of the list has one row in the credits, with a known licence, and no row is extra.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            re.findall - lists every pattern match
+            self.assertGreaterEqual
+            self.assertEqual
+        """
+        wanted = re.findall(r"^([a-z][a-z0-9-]*)=", (REPO / "vars" / "tools.env").read_text(encoding="utf-8"), re.M)
+        self.assertGreaterEqual(len(wanted), 16)
+        text = (DOCS / "CREDITS.md").read_text(encoding="utf-8")
+        section = text.split("## What the pipeline runs, and what a release carries\n", 1)[1].split("\n## ", 1)[0]
+        rows = re.findall(r"^\| `([a-z0-9-]+)` \|.*\| (?:MIT|Apache-2\.0|BSD-3-Clause|GPL-3\.0|LGPL-2\.1)[^|]* \|$", section, re.M)
+        self.assertEqual(sorted(rows), sorted(wanted))
+
+    def test_the_credits_say_what_passing_a_release_on_asks_and_that_it_is_not_met(self):
+        """The credits give the duty of the GPL and LGPL and say a release is for your own organisation.
+
+        The duty is said in the same words in the design record, which holds the open question.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertIn
+        """
+        said = " ".join((DOCS / "CREDITS.md").read_text(encoding="utf-8").split())
+        record = " ".join((DOCS / "dev" / "EVALUATION.md").read_text(encoding="utf-8").split())
+        for words in ("the licence text and the way to the source", "inside your own organisation"):
+            self.assertIn(words, said)
+        self.assertIn("the licence text and the way to the source", record)
 
 
 class PlanTests(unittest.TestCase):

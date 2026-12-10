@@ -29,7 +29,7 @@ class ContractTests(unittest.TestCase):
             Disk
             File
         """
-        self.lab = support.Lab(("vars", "bundles", "schemas", "live"))
+        self.lab = support.Lab(("vars", "bundles", "schemas", "iac"))
         self.addCleanup(self.lab.close)
         self.image = Lock.read(self.lab.cfg).image("registry")
         self.specs = [Spec("t-a", "server", self.image, disks=(Disk("data", "/data"),), files=(File("/etc/a", b"a"),)), Spec("t-b", "agent", self.image)]
@@ -105,6 +105,23 @@ class ContractTests(unittest.TestCase):
                             boxes[machine.name]["state"] = "stopped"
                 return super().run(machine, argv, timeout, stdin)
 
+        class Silent(FakeNodes):
+            """Lists no cluster at all."""
+
+            def clusters(self):
+                """Answer with nothing."""
+                return []
+
+        class Remembers(FakeNodes):
+            """Keeps listing a cluster after its machines are gone."""
+
+            def clusters(self):
+                """Answer with every cluster ever made."""
+                self.seen = getattr(self, "seen", set()) | set(super().clusters())
+                return sorted(self.seen)
+
+        self.assertTrue(any("clusters must list" in p for p in check_contract(Silent(), "ct", self.specs)))
+        self.assertTrue(any("must not be listed" in p for p in check_contract(Remembers(), "ct", self.specs)))
         self.assertTrue(any("keep the disks" in p for p in check_contract(Loses(), "ct", self.specs)))
         self.assertTrue(any("order" in p for p in check_contract(Reverses(), "ct", self.specs)))
         self.assertTrue(any("stopped machine must not run" in p for p in check_contract(Runs(), "ct", self.specs)))
@@ -177,6 +194,31 @@ class ContainerAdapterTests(unittest.TestCase):
         self.assertTrue(self.rt.network_exists("k-net"))
         self.assertEqual(self.nodes.disks("k"), ["k-a-data"])
 
+    def test_clusters_lists_every_cluster_that_has_a_container(self):
+        """clusters lists the clusters that have a container, running or not.
+
+        They are found by their label; a cluster with only its disks left is not listed.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            self.nodes.clusters
+            self.nodes.create
+            Spec
+            Disk
+            self.nodes.destroy
+            self.nodes.disks
+        """
+        self.assertEqual(self.nodes.clusters(), [])
+        self.nodes.create("b", [Spec("b-a", "server", self.image)])
+        self.nodes.create("a", [Spec("a-a", "server", self.image, disks=(Disk("data", "/data"),))], start=False)
+        self.assertEqual(self.nodes.clusters(), ["a", "b"])
+        self.nodes.destroy("a")
+        self.assertEqual((self.nodes.clusters(), self.nodes.disks("a")), (["b"], ["a-a-data"]))
+
     def test_a_container_of_another_cluster_is_never_taken(self):
         """A name that exists and belongs to something else is an error, not an adoption.
 
@@ -207,7 +249,7 @@ class ContainerAdapterTests(unittest.TestCase):
         Calls:
             Spec
             File
-            self.rt.fail.add
+            self.rt.fail.add - Add a file to the plan.
             self.assertRaises
             self.nodes.create
             self.assertEqual

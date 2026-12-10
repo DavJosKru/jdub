@@ -1,4 +1,4 @@
-# Configuration
+# Settings
 
 Every setting JDUB reads is one line of the file `jdub.env` in the folder called `vars`. Nothing is written into the program itself: a port, a name, a time or a limit that you might want to change is a line there, and asking for a line the file does not have is an error, so a forgotten one is found at once.
 
@@ -9,7 +9,9 @@ You know where each setting lives, how to change one for a single run, and what 
 ## How to change a setting
 
 - For good: edit the line in `jdub.env`. A `#` starts a comment.
+- For one cluster: write the same name under `settings:` in that cluster's own file, `iac/config/clusters/NAME/cluster.yaml` ([CONFIG.md](CONFIG.md)); the common ones also have a line of their own there (`apiPort`, `upWaitSeconds`, `isolated`).
 - For one run: set an environment variable with the same name. In a terminal on macOS or Linux: `JDUB_UP_WAIT=600 ./jdub up`. On Windows: `set JDUB_UP_WAIT=600` and then `jdub.cmd up`.
+- An environment variable wins over a cluster's file, and a flag of a command wins over both.
 - Only names that the file holds can be changed this way, so a misspelt name does nothing. A test fails when the file and this page disagree.
 - `JDUB_ROOT` is the one setting that is not in the file. It names the JDUB folder and is read before the file; the `jdub` command sets it for you.
 
@@ -19,7 +21,8 @@ Three settings are not about JDUB's cluster: `JDUB_RUNTIME=fake` and `JDUB_FAKE_
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `JDUB_PROFILE` | `A` | the profile 'jdub up' makes: A is the cluster on this computer (A1: one node, A3: three nodes) |
+| `JDUB_PROFILE` | `standard` | the profile 'jdub up' makes when no file of yours says otherwise: standard is one node on this computer, local-dev is three |
+| `JDUB_CONFIG_DIR` | empty | the folder of your configuration (all.yaml, profiles, clusters); empty: iac/config in the JDUB folder; a name that is not absolute starts there |
 | `JDUB_RUNTIME` | `auto` | auto: Docker if it is installed, else Podman / docker / podman / fake (a stand-in that shows the flow with no runtime) |
 | `JDUB_ARCH` | empty | amd64 or arm64; empty: this computer's own |
 | `JDUB_STATE_DIR` | empty | where JDUB keeps the cluster's keys, its kubeconfig and the seed; empty: the folder .jdub in your home folder |
@@ -66,6 +69,13 @@ Three settings are not about JDUB's cluster: `JDUB_RUNTIME=fake` and `JDUB_FAKE_
 | `JDUB_ACCEPT_CLUSTER` | `jdub-accept` | the name of the cluster it makes and removes; your own cluster is never touched |
 | `JDUB_FAILOVER_WAIT` | `180` | seconds the cluster of three gets, after its first node stops, to answer through another |
 | `JDUB_PROBE_URL` | `http://1.1.1.1/` | an address on the internet that a node must NOT be able to reach on the isolated network |
+
+## The fleet files
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `JDUB_FLEET_DIR` | `examples` | the folder that holds fleet.yaml and segments.yaml for 'jdub fleet check' when no folder is given; a name that is not absolute starts in the JDUB folder |
+| `JDUB_FLEET_OUT` | `ci-out/fleet` | the folder 'jdub fleet render' writes into when --out is not given; it is made if it is missing, and it must be empty or hold an earlier render; a name that is not absolute starts in the JDUB folder |
 
 ## What is checked
 

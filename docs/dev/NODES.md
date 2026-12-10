@@ -10,20 +10,20 @@ A `Spec` is the request for one: name, role, image, command, environment, files 
 
 ## The methods
 
-`create(cluster, specs, start)` makes the cluster's private network and the machines that do not exist yet, and returns the machines in the order asked. Making what exists changes nothing. `machines`, `start`, `stop`, `destroy(cluster, purge)` (disks stay unless `purge`), `disks`, `run(machine, argv, timeout, stdin)` (only on a running machine), `put`, `logs` and `usage` (memory in bytes of the running machines, and only of those).
+`create(cluster, specs, start)` makes the cluster's private network and the machines that do not exist yet, and returns the machines in the order asked. Making what exists changes nothing. `machines`, `clusters()` (the names of the clusters that have machines on this computer, sorted; a cluster with only its disks left is not listed. `jdub clusters` and the commands that are given no name use it), `start`, `stop`, `destroy(cluster, purge)` (disks stay unless `purge`), `disks`, `run(machine, argv, timeout, stdin)` (only on a running machine), `put`, `logs` and `usage` (memory in bytes of the running machines, and only of those).
 
 Every method is safe to repeat. That is what lets `up` be run again after a failure half way.
 
 ## The test every adapter must pass
 
-`check_contract(adapter, cluster, specs)` in `contract.py` returns the list of problems it found, and an adapter passes when it returns none. It makes machines and checks the order of the answer, runs a command only on a running machine, stops and starts, checks that disks outlive the machines and are removed only on purge, that making twice changes nothing, and that `usage` names exactly the running machines. `tests/test_nodes.py` runs it on the container adapter (on the fake runtime) and on the in-memory adapter, and runs it on adapters that are broken on purpose to show that each rule is really checked.
+`check_contract(adapter, cluster, specs)` in `contract.py` returns the list of problems it found, and an adapter passes when it returns none. It makes machines and checks the order of the answer, runs a command only on a running machine, stops and starts, checks that disks outlive the machines and are removed only on purge, that making twice changes nothing, that `usage` names exactly the running machines, and that `clusters` lists a cluster while it has machines and not after they are removed. `tests/test_nodes.py` runs it on the container adapter (on the fake runtime) and on the in-memory adapter, and runs it on adapters that are broken on purpose to show that each rule is really checked.
 
 ## Writing an adapter
 
 1. Subclass `Nodes` in `src/jdub/nodes/NAME.py` and name it with `name = "NAME"`.
 2. Add it to `adapter_for` in `src/jdub/nodes/__init__.py`, and its words to `WHERE` (the sentence `profile.describe` prints: "in containers", "on machines you supply").
 3. Make it pass `check_contract`.
-4. A provider word (an account name, a service name) may appear only in the adapter's own file and in `WHERE`. The check `jdub lint neutral` fails the build for one anywhere else under `src/jdub/*.py`, `platform/`, `core/`, `lib/` and the cluster modules.
+4. A provider word (an account name, a service name) may appear only in the adapter's own file and in `WHERE`. The check `jdub lint neutral` fails the build for one anywhere else under `src/jdub/*.py`, `src/jdub/fleet/`, `iac/shipped/charts/`, `iac/shipped/terragrunt/`, `iac/shipped/defaults/`, the catalogue and the cluster modules. The `nodes-*` modules of `iac/shipped/modules/` are the same adapters written for OpenTofu, and may name their substrate.
 
 ## Today
 

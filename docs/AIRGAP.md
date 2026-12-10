@@ -8,7 +8,7 @@ A cluster made on a computer with no connection, and a way to check that it real
 
 ## What you need first
 
-The words of this page: a **seed** is the folder of everything a cluster is made from, a **builder** is a computer that has a connection and makes the seed, and the **lock** is the list of exact versions (and, after the first build, exact digests) that the seed is checked against.
+The words of this page: a **seed** is the folder of everything a cluster is made from, a **builder** is a computer that has a connection and makes the seed, and the **lock** is the list of exact versions (and, after the first build, exact digests) that the seed is checked against. A **release folder** is a seed together with the JDUB program, an installer and a list of hashes, made so that one command sets everything up.
 
 ## What is in a seed
 
@@ -28,8 +28,10 @@ It does **not** promise that the images are safe. They are the upstream projects
 
 - **not scanned** for vulnerabilities, secrets or malware,
 - **not hardened**,
-- **no signature checked**, and
+- **no signature checked** (the upstream images are not verified against any signature), and
 - **no evidence** written.
+
+A release adds one promise to this, and only one: the files of a release folder, the seed among them, are listed with their hashes, and that list can be signed, so the installer can tell that the files are the ones the maintainer made. That says nothing about what is inside the images.
 
 The first digest JDUB sees for a tag is the one it trusts from then on. Making every image pass those steps is the release gate, milestone M8, and nothing in JDUB does it yet. Until then do not describe a JDUB cluster as hardened or as running scanned images. `seed build`, `seed status` and `up` each say so, and `SEED.json` records it under `assurance`.
 
@@ -64,6 +66,8 @@ The first digest JDUB sees for a tag is the one it trusts from then on. Making e
 
 A computer that has a connection does steps 1 and 3 in one go: `seed build` also leaves the seed where `up` looks for it.
 
+**From a release folder instead.** When someone gives you a release folder, steps 1 to 3 are one command, run inside that folder: `bash jdub-setup.sh` checks every file, sets JDUB up and loads the seed. Then do step 4. [Installation](INSTALLATION.md) has the steps and says what the installer prints at each point.
+
 ## Proving that nothing needed the internet
 
 - `./jdub up --isolated` puts the cluster on a network that has no way out. No port can then be published on your computer, so no kubeconfig is written, and `./jdub kubectl get nodes` is how you look at it.
@@ -72,7 +76,7 @@ A computer that has a connection does steps 1 and 3 in one go: `seed build` also
 
 ## What this does not cover yet
 
-- The container runtime and Python themselves must already be installed. JDUB does not install them. Milestone M1b plans to change that (see [Installation](INSTALLATION.md)).
+- The container runtime and Python themselves must already be installed. JDUB does not install them, and the installer of a release does not either. Milestone M1b plans to change that (see [Installation](INSTALLATION.md)).
 - Later milestones add more to the seed (the deployment pipeline, the gateway, the Core apps). Each arrives with its own entry in the lock and in the seed, and with its own check here.
 - On a network with no way out a node has no default route, and k3s needs one: it waits 60 seconds for one and then ends (the first `./jdub accept` showed exactly that). JDUB gives each node a route that leads nowhere (`ip route add default dev eth0`) right after it starts, every time it starts. With that route one node and three nodes came up on such a network, the first of three could be stopped and taken back, and a node could not reach an address on the internet (the acceptance run of 2026-11-15). If `./jdub up` works and `./jdub up --isolated` does not, say so with the report.
 

@@ -1,0 +1,21 @@
+# An example of a cluster's own configuration: iac/config/clusters/NAME/cluster.yaml with its lines filled in. Every line is optional; 'jdub config init NAME'
+# writes the same file with every line commented out, and docs/CONFIG.md says what each line does and which file wins.
+schemaVersion: 1
+kind: config
+description: A three-node cluster on a network with no way out, a slower start, and one ops program switched off.
+cluster:
+  profile: local-dev
+  nodes: 3
+  domain: lab.localhost
+  apiPort: 6500
+  disable: [traefik, servicelb, metrics-server]
+  upWaitSeconds: 600
+network:
+  isolated: true
+capabilities:
+  object-store: garage
+programs:
+  ops-garage: {enabled: false}
+  istio: {enabled: true, settings: {mesh: ambient, replicas: 2}}
+settings:
+  JDUB_STOP_SECONDS: 60

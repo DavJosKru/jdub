@@ -162,6 +162,20 @@ class Acceptance:
         self.blocked = self.blocked or word == FAIL
         return word != FAIL
 
+    def running(self) -> Context:
+        """Give the context of the cluster that start made.
+
+        Inputs:
+            None.
+        Returns:
+            The context.
+        Calls:
+            JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
+        """
+        if self.ctx is None:
+            raise JdubError("the cluster of the acceptance run has not been started")
+        return self.ctx
+
     def server(self) -> Any:
         """Find a running server of the cluster that is being checked.
 
@@ -170,10 +184,11 @@ class Acceptance:
         Returns:
             The machine.
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.ctx.nodes.machines
             JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         """
-        assert self.ctx is not None
+        self.running()
         for machine in self.ctx.nodes.machines(self.name):
             if machine.role == "server" and machine.state == "running":
                 return machine
@@ -187,17 +202,18 @@ class Acceptance:
         Returns:
             The Result.
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.ctx.nodes.run
             self.server - Find a running server of the cluster that is being checked.
         """
-        assert self.ctx is not None
+        self.running()
         return self.ctx.nodes.run(self.server(), cluster.KUBECTL + list(words), 30)
 
     def start(self, variant: str) -> Outcome:
         """Make the cluster of a variant on a network with no way out, and wait until it is ready.
 
         Inputs:
-            variant: A1 or A3.
+            variant: standard or local-dev.
         Returns:
             (PASS, how long it took).
         Calls:
@@ -218,13 +234,14 @@ class Acceptance:
         Returns:
             (PASS, FAIL or SKIP, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.rt.network_internal - Say whether a network has no way out.
             self.ctx.nodes.run
             self.server - Find a running server of the cluster that is being checked.
             self.cfg.get - Give one setting as text.
             missing_tool - Say whether a command failed because the program is not in the image.
         """
-        assert self.ctx is not None
+        self.running()
         if not self.rt.network_internal(f"{self.name}-net"):
             return FAIL, f"the network {self.name}-net was not made with no way out"
         done = self.ctx.nodes.run(self.server(), ["wget", "-q", "-T", "3", "-O-", self.cfg.get("JDUB_PROBE_URL")], 30)
@@ -242,9 +259,10 @@ class Acceptance:
         Returns:
             (PASS or FAIL, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             status_report.collect
         """
-        assert self.ctx is not None
+        self.running()
         data = status_report.collect(self.ctx)
         shown = f"state {data['state']}, {data['ready']} of {self.ctx.profile.nodes} node(s) ready, API {'answering' if data['serving'] else 'silent'}, ops host {data['services']}"
         return (PASS if data["state"] == "running" else FAIL), shown
@@ -257,13 +275,14 @@ class Acceptance:
         Returns:
             (PASS, FAIL or SKIP, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.ctx.nodes.machines
             self.ctx.nodes.run
             missing_tool - Say whether a command failed because the program is not in the image.
             self.server - Find a running server of the cluster that is being checked.
             self.cfg.get - Give one setting as text.
         """
-        assert self.ctx is not None
+        self.running()
         by_role = {m.role: m for m in self.ctx.nodes.machines(self.name)}
         lacking = [role for role in ("registry", "dns", "object-store") if role not in by_role]
         if lacking:
@@ -298,12 +317,13 @@ class Acceptance:
         Returns:
             (PASS or FAIL, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.kube - Run kubectl inside a running server.
             lifecycle.down
             status_report.collect
             lifecycle.up
         """
-        assert self.ctx is not None
+        self.running()
         made = self.kube("create", "configmap", MARKER, "--from-literal=written=before-down")
         if made.code != 0:
             return FAIL, f"kubectl could not write a config map: {made.err.strip() or made.out.strip()}"
@@ -324,9 +344,10 @@ class Acceptance:
         Returns:
             (PASS or FAIL, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             measure.collect
         """
-        assert self.ctx is not None
+        self.running()
         data = measure.collect(self.ctx, settle=True)
         self.report.memory = data
         return (PASS if data["within"] else FAIL), f"{data['total_mib']:.0f} MiB of the {data['budget_mib']} MiB budget for the whole platform; {data['left_mib']:.0f} MiB are left"
@@ -358,6 +379,7 @@ class Acceptance:
         Returns:
             (PASS or FAIL, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             cluster.node_names
             self.clock
             self.ctx.nodes.stop
@@ -365,7 +387,7 @@ class Acceptance:
             cluster.view
             self.sleep - Move the clock on instead of waiting.
         """
-        assert self.ctx is not None
+        self.running()
         first = cluster.node_names(self.name, self.ctx.profile.nodes)[0]
         began = self.clock()
         self.ctx.nodes.stop(self.name, [first])
@@ -386,10 +408,11 @@ class Acceptance:
         Returns:
             (PASS, the finding).
         Calls:
+            self.running - Give the context of the cluster that start made.
             self.ctx.nodes.start
             cluster.wait_ready
         """
-        assert self.ctx is not None
+        self.running()
         self.ctx.nodes.start(self.name)
         cluster.wait_ready(self.ctx.nodes, self.name, self.ctx.profile.nodes, self.cfg, self.quiet, self.clock, self.sleep)
         return PASS, "the node that was stopped started again and all three nodes are ready"
@@ -407,7 +430,7 @@ class Acceptance:
             lifecycle.destroy
         """
         try:
-            ctx = lifecycle.build_context(self.cfg, self.rt, "A1", self.name, self.quiet, self.sleep, self.clock)
+            ctx = lifecycle.build_context(self.cfg, self.rt, "standard", self.name, self.quiet, self.sleep, self.clock)
             if ctx.nodes.machines(self.name) or ctx.nodes.disks(self.name):
                 self.emit(f"removing what an earlier acceptance run left in {self.name}")
                 lifecycle.destroy(ctx, purge=True)
@@ -438,7 +461,7 @@ def run(cfg: Settings, rt: Any, emit: Callable[[str], None] = print, keep: bool 
     """Run the checks of the milestone and return the report.
 
     Inputs:
-        cfg: the settings; the cluster's network is made with no way out for this run.
+        cfg: the settings; the cluster's network is made with no way out for this run, and none of the files of your configuration is read.
         rt: the container runtime.
         emit: shows a line of progress.
         keep: True leaves the cluster of three nodes running at the end, to look at.
@@ -448,34 +471,34 @@ def run(cfg: Settings, rt: Any, emit: Callable[[str], None] = print, keep: bool 
     Returns:
         The Report. The cluster named JDUB_ACCEPT_CLUSTER is destroyed before and after, with its data; a name that is a cluster you use is refused.
     Calls:
-        profiles.load
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         Acceptance - One run: the checks, in order, each recorded in the report. A failed check stops the checks that need it.
         runtime_step - Ask the container runtime about itself and keep the answer for the report.
         seed_step - Check that the seed is on this machine, since 'up' never downloads.
     """
-    if cfg.get("JDUB_ACCEPT_CLUSTER") == profiles.load(cfg, "A1").name:
+    if cfg.get("JDUB_ACCEPT_CLUSTER") == profiles.HOME_NAME:
         raise JdubError(f"JDUB_ACCEPT_CLUSTER is {cfg.get('JDUB_ACCEPT_CLUSTER')}, the name of the cluster 'jdub up' makes, and this run removes its cluster with its data: "
                         "give it another name in vars/jdub.env")
-    cfg.values["JDUB_NETWORK_INTERNAL"] = "true"
+    cfg.pin("JDUB_NETWORK_INTERNAL", "true")
+    cfg.pin("JDUB_CONFIG_DIR", str(cfg.state_dir() / "accept-reads-none-of-your-files"))      # it proves what JDUB makes, not what your own files turn it into
     acc = Acceptance(cfg, rt, emit, sleep, clock, now)
     acc.leftover()
     base = acc.check("container runtime answers", lambda: runtime_step(acc), needs=False)
     base = acc.check("seed is on this machine", lambda: seed_step(acc)) and base
-    acc.check("A1 comes up (one node)", lambda: acc.start("A1"))
+    acc.check("standard comes up (one node)", lambda: acc.start("standard"))
     for title, work in (("the network has no way out", acc.isolated), ("jdub status says running", acc.state), ("the ops host works", acc.ops),
                         ("data survives down and up", acc.keeps_data), ("idle memory is inside the budget", acc.idle)):
         acc.check(title, work)
     acc.check("destroy --purge leaves nothing", acc.remove, needs=False)
     acc.cleanup()
     acc.blocked = not base
-    acc.check("A3 comes up (three nodes)", lambda: acc.start("A3"))
+    acc.check("local-dev comes up (three nodes)", lambda: acc.start("local-dev"))
     acc.check("the cluster survives losing its first node", acc.failover)
     acc.check("the lost node rejoins", acc.rejoin)
     if keep:
         acc.emit(f"--keep: the cluster {acc.name} is left running; 'jdub destroy --purge --name {acc.name}' removes it")
     else:
-        acc.check("destroy --purge leaves nothing (A3)", acc.remove, needs=False)
+        acc.check("destroy --purge leaves nothing (local-dev)", acc.remove, needs=False)
         acc.cleanup()
     return acc.report
 

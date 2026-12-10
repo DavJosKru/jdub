@@ -71,6 +71,20 @@ def labels_args(labels: Mapping[str, str]) -> List[str]:
     return [word for key, value in labels.items() for word in ("--label", f"{key}={value}")]
 
 
+def filter_args(labels: Mapping[str, str]) -> List[str]:
+    """Write labels as --filter arguments for a listing.
+
+    Inputs:
+        labels: name and value of each label. A label with an empty value matches whatever value it has, so {"io.jdub.cluster": ""} finds
+            every object that has that label, whichever cluster it belongs to.
+    Returns:
+        The arguments.
+    Calls:
+        None.
+    """
+    return [word for key, value in labels.items() for word in ("--filter", f"label={key}={value}" if value else f"label={key}")]
+
+
 class CliRuntime:
     """Docker or Podman, driven through their command line."""
 
@@ -249,13 +263,14 @@ class CliRuntime:
         """List the volumes that carry labels.
 
         Inputs:
-            labels: the labels to match.
+            labels: the labels to match; a label with an empty value matches any value.
         Returns:
             The names.
         Calls:
+            filter_args - Write labels as --filter arguments for a listing.
             self.check - Run the runtime program and insist that it worked.
         """
-        filters = [word for key, value in labels.items() for word in ("--filter", f"label={key}={value}")]
+        filters = filter_args(labels)
         return [line.strip() for line in self.check("volume", "ls", *filters, "--format", "{{.Name}}", timeout=60).splitlines() if line.strip()]
 
     def volume_remove(self, name: str) -> None:
@@ -430,14 +445,15 @@ class CliRuntime:
         """List the containers that carry labels, stopped ones included.
 
         Inputs:
-            labels: the labels to match.
+            labels: the labels to match; a label with an empty value matches any value.
         Returns:
             Their records, sorted by name.
         Calls:
+            filter_args - Write labels as --filter arguments for a listing.
             self.check - Run the runtime program and insist that it worked.
             self.inspect - Read what the runtime knows about one container.
         """
-        filters = [word for key, value in labels.items() for word in ("--filter", f"label={key}={value}")]
+        filters = filter_args(labels)
         names = [line.strip() for line in self.check("ps", "-a", *filters, "--format", "{{.Names}}", timeout=60).splitlines() if line.strip()]
         found = [self.inspect(name) for name in sorted(names)]
         return [record for record in found if record]

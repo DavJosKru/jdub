@@ -1,0 +1,7 @@
+# local-dev: three logical nodes, for testing an app the way Development, Staging and Production run it (docs/PROFILES.md).
+schemaVersion: 1
+kind: config
+description: Three nodes on this computer, with the control plane of a real cluster.
+cluster:
+  label: three nodes (logical)
+  nodes: 3

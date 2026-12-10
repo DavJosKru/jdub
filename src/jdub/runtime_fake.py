@@ -51,6 +51,20 @@ K3S_NO_ROUTE = (
 NO_IP = 'OCI runtime exec failed: exec failed: unable to start container process: exec: "ip": executable file not found in $PATH: unknown'
 
 
+def carries(mine: Mapping[str, str], labels: Mapping[str, str]) -> bool:
+    """Say whether an object's labels include the ones asked for, as the real runtime's label filter does.
+
+    Inputs:
+        mine: the labels the object has.
+        labels: the labels to match; one with an empty value matches any value.
+    Returns:
+        True when every one of them matches.
+    Calls:
+        None.
+    """
+    return all(key in mine and (not value or mine[key] == value) for key, value in labels.items())
+
+
 def fake_download(url: str, dest: Any, emit: Any) -> str:
     """Stand in for the builder's download: write a small file and give back the archive's hash.
 
@@ -271,14 +285,15 @@ class FakeRuntime:
         """List the volumes that carry labels.
 
         Inputs:
-            labels: the labels to match.
+            labels: the labels to match; a label with an empty value matches any value.
         Returns:
             The names, sorted.
         Calls:
             self.load - Read the state file, when there is one.
+            carries - Say whether an object's labels include the ones asked for, as the real runtime's label filter does.
         """
         self.load()
-        return sorted(n for n, mine in self.state["volumes"].items() if all(mine.get(k) == v for k, v in labels.items()))
+        return sorted(n for n, mine in self.state["volumes"].items() if carries(mine, labels))
 
     def volume_remove(self, name: str) -> None:
         """Remove a volume.
@@ -469,7 +484,7 @@ class FakeRuntime:
         """
         if self.kubectl_says:
             return Result(1, "", self.kubectl_says)
-        servers = self.peers(name, "server")
+        servers = [s for s in self.peers(name, "server") if s["state"] != "created"]        # a server that was made and never started has not joined etcd and is not a node yet
         alive = sum(1 for s in servers if s["state"] == "running")
         if alive < (len(servers) // 2 + 1):
             return Result(1, "", "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?")
@@ -656,15 +671,16 @@ class FakeRuntime:
         """List the containers that carry labels.
 
         Inputs:
-            labels: the labels to match.
+            labels: the labels to match; a label with an empty value matches any value.
         Returns:
             Their records, sorted by name.
         Calls:
             self.load - Read the state file, when there is one.
+            carries - Say whether an object's labels include the ones asked for, as the real runtime's label filter does.
             self.inspect - Describe a container the way docker inspect does, for the fields JDUB reads.
         """
         self.load()
-        names = [n for n, b in sorted(self.state["containers"].items()) if all(b["labels"].get(k) == v for k, v in labels.items())]
+        names = [n for n, b in sorted(self.state["containers"].items()) if carries(b["labels"], labels)]
         return [self.inspect(n) for n in names]
 
     def image_exists(self, ref: str) -> bool:
@@ -793,7 +809,7 @@ class FakeRuntime:
             name: the container.
             tail: how many lines.
         Returns:
-            The text.
+            The text; empty for a container that has never started and was given no log.
         Calls:
             self.load - Read the state file, when there is one.
             self.expire - End a k3s node that has been waiting for a default route nobody gave it, at the first look at it.
@@ -801,4 +817,7 @@ class FakeRuntime:
         self.load()
         self.expire(name)
         box = self.state["containers"].get(name) or {}
-        return "\n".join((box.get("log") or [f"(fake log of {name})"])[-tail:])
+        written = box.get("log")
+        if box.get("state") == "created" and not written:
+            return ""                                  # a container that was made and never started has written nothing, as with a real runtime
+        return "\n".join((written or [f"(fake log of {name})"])[-tail:])

@@ -106,14 +106,14 @@ LEV is a vulnerability that is not fully mitigated and is reachable by a likely 
 | --- | --- | --- | --- | --- |
 | Cybersecurity Education | 1 | - | Stays with you | People's training; nothing technical. |
 | Change Management | 4 | Flux, The release gate and the body of evidence, Bundles, the intake and the update path, The regression suite and rollback | JDUB partly provides | Changes are reviewed files, applied by Flux, tested and rolled back in rehearsal; the approvals are people's. |
-| Cloud Native Architecture | 8 | RKE2, Traefik, Kyverno, Workspaces and their gateway | JDUB partly provides | Segments, default-deny network policy and images by digest; whether the service meets each indicator is for the provider to show. |
+| Cloud Native Architecture | 8 | RKE2, Istio, Kyverno, Workspaces and their gateway | JDUB partly provides | Segments, default-deny network policy and images by digest; whether the service meets each indicator is for the provider to show. |
 | Identity and Access Management | 6 | Keycloak, The access file and its reconciler, kubelogin | JDUB partly provides | One identity store and one access file (design). Smart-card sign-in is not designed yet. |
 | Incident Response | 3 | Falco, VictoriaLogs | JDUB partly provides | Detection and records; the plan and the reporting stay with the provider. |
 | Monitoring, Logging and Auditing | 5 | VictoriaMetrics, VictoriaLogs, Fluent Bit, Falco | JDUB partly provides | Metrics, logs and runtime alerts on the site. |
 | Policy and Inventory | 5 | Syft, Kyverno, OpenTofu | JDUB partly provides | An inventory from the bills of materials and policy as code; the written policies stay with the provider. |
 | Recovery Planning | 4 | Velero, Kopia, Garage, The regression suite and rollback | JDUB partly provides | Backups, restore tests and rehearsed rollbacks; the plan itself stays. |
 | Supply Chain Risk | 2 | Syft, Cosign, The release gate and the body of evidence | JDUB partly provides | Bills of materials, signatures and the licence gate. |
-| Service Configuration | 8 | Kyverno, OpenSCAP with ComplianceAsCode content, Conftest with Open Policy Agent, kube-linter, Flux | JDUB partly provides | Hardening checks and policy at admission, so a setting that drifts is put back. |
+| Service Configuration | 8 | Kyverno, OpenSCAP with ComplianceAsCode content, Conftest with Open Policy Agent, Flux | JDUB partly provides | Hardening checks and policy at admission, so a setting that drifts is put back. |
 
 Only the ten themes and the number of indicators in each were read, not the text of the 46 indicators, so JDUB is matched to a theme and not to an indicator. Each indicator has related SP 800-53 mappings that a later pass can match one by one.
 
@@ -144,10 +144,10 @@ The mapping is a start. Together the family lists and the [apps table](APPS.md) 
 | **PE** Physical and Environmental Protection | Stays with you | - |
 | **PL** Planning | Stays with you | - |
 | **PS** Personnel Security | JDUB partly provides | The access file and its reconciler |
-| **RA** Risk Assessment | JDUB partly provides | Grype, OSV-Scanner, Syft, The release gate and the body of evidence, DefectDojo, ClamAV, OWASP ZAP, Nuclei |
-| **SA** System and Services Acquisition | JDUB partly provides | The release gate and the body of evidence, Opengrep, Bandit, Ruff, ShellCheck, hadolint, Gitea, Gitea runner, OWASP ZAP, The regression suite and rollback, SAM, The jdub command |
-| **SC** System and Communications Protection | JDUB partly provides | Traefik, CoreDNS, cert-manager, trust-manager, step-ca, Kyverno, SOPS, age, RKE2, Workspaces and their gateway, Valkey |
-| **SI** System and Information Integrity | JDUB partly provides | Grype, OSV-Scanner, ClamAV, Falco, Cosign, Kyverno, Bundles, the intake and the update path, VictoriaMetrics, The release gate and the body of evidence |
+| **RA** Risk Assessment | JDUB partly provides | Grype, Syft, The release gate and the body of evidence, DefectDojo, ClamAV, Nuclei |
+| **SA** System and Services Acquisition | JDUB partly provides | The release gate and the body of evidence, Opengrep, Ruff, ShellCheck, hadolint, Gitea, Gitea runner, The regression suite and rollback, SAM, The jdub command |
+| **SC** System and Communications Protection | JDUB partly provides | Istio, CoreDNS, cert-manager, trust-manager, step-ca, Kyverno, SOPS, age, RKE2, Workspaces and their gateway, Valkey |
+| **SI** System and Information Integrity | JDUB partly provides | Grype, ClamAV, Falco, Cosign, Kyverno, Bundles, the intake and the update path, VictoriaMetrics, The release gate and the body of evidence |
 | **SR** Supply Chain Risk Management | JDUB partly provides | Syft, Grype, Cosign, The release gate and the body of evidence, CNCF Distribution, Bundles, the intake and the update path |
 
 ### AC: Access Control
@@ -495,7 +495,7 @@ NIST's baselines hold 10 controls of this family. This page names 3 of them; the
 
 **JDUB partly provides.** JDUB brings a mechanism and evidence for some of the family's controls. The rest stays with the operator or the assessor.
 
-- **JDUB pieces:** Grype, OSV-Scanner, Syft, The release gate and the body of evidence, DefectDojo, ClamAV, OWASP ZAP, Nuclei.
+- **JDUB pieces:** Grype, Syft, The release gate and the body of evidence, DefectDojo, ClamAV, Nuclei.
 - **What JDUB brings:** Scans of every image and dependency before release, a database folder refreshed from the builder, reports kept with the evidence and an exceptions file whose entries end on a date.
 - **What stays with you:** The risk assessment, the decision to accept a risk, criticality analysis, and scans of your own machines and network.
 - **What you can hand an assessor:** The reports, the exceptions file and the coverage figure.
@@ -523,7 +523,7 @@ NIST's baselines hold 11 controls of this family. This page names 5 of them; the
 
 **JDUB partly provides.** JDUB brings a mechanism and evidence for some of the family's controls. The rest stays with the operator or the assessor.
 
-- **JDUB pieces:** The release gate and the body of evidence, Opengrep, Bandit, Ruff, ShellCheck, hadolint, Gitea, Gitea runner, OWASP ZAP, The regression suite and rollback, SAM, The jdub command.
+- **JDUB pieces:** The release gate and the body of evidence, Opengrep, Ruff, ShellCheck, hadolint, Gitea, Gitea runner, The regression suite and rollback, SAM, The jdub command.
 - **What JDUB brings:** Static and dynamic checks and tests on every change and before release, the same ones in the developer's IDE, and a record of who changed what.
 - **What stays with you:** Buying, the contracts with outside services, and deciding to stop using a component that is no longer supported.
 - **What you can hand an assessor:** Test results, the pipeline definition and run records.
@@ -554,9 +554,9 @@ NIST's baselines hold 21 controls of this family. This page names 6 of them; the
 
 **JDUB partly provides.** JDUB brings a mechanism and evidence for some of the family's controls. The rest stays with the operator or the assessor.
 
-- **JDUB pieces:** Traefik, CoreDNS, cert-manager, trust-manager, step-ca, Kyverno, SOPS, age, RKE2, Workspaces and their gateway, Valkey.
+- **JDUB pieces:** Istio, CoreDNS, cert-manager, trust-manager, step-ca, Kyverno, SOPS, age, RKE2, Workspaces and their gateway, Valkey.
 - **What JDUB brings:** Each cluster in its own segment with deny by default, and every opening listed with its reason. Default-deny network policy in every app namespace. TLS 1.2 and 1.3 only on every route, from JDUB's own two-level authority, with ECDSA P-384 or RSA 3072 keys (the choice of key type is the design's own and has not been checked). Names answered by JDUB's own DNS.
-- **What stays with you:** Validated cryptography. JDUB makes no claim of FIPS-validated modules: age and SOPS are not validated, Keycloak's FIPS mode needs jars you supply, and Traefik's TLS is not claimed. Also denial-of-service protection and the encryption of the hosts' own disks, which the record does not design.
+- **What stays with you:** Validated cryptography. JDUB makes no claim of FIPS-validated modules: age and SOPS are not validated, Keycloak's FIPS mode needs jars you supply, and the TLS of Istio's gateway is not claimed. Also denial-of-service protection and the encryption of the hosts' own disks, which the record does not design.
 - **What you can hand an assessor:** The segments file, the network policies, the certificate chain and the TLS settings.
 - **With no internet:** No public authority and no public DNS are reachable, so JDUB runs its own. FedRAMP's rule is to document every cryptographic module and, for federal customer data, to use validated ones where it can. FIPS 140-2 modules go to NIST's Historical list after 21 Sep 2026.
 - **Read more:** [NIST SP 800-53 Rev 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final); [Kubernetes: network policies](https://kubernetes.io/docs/concepts/services-networking/network-policies/); [FedRAMP 2026: cryptographic module use](https://www.fedramp.gov/2026/reference/rev5/c/cryptographic-module-use/); [FedRAMP 2026: Rev5 control guidance](https://www.fedramp.gov/2026/reference/rev5-control-guidance/); [NIST Cryptographic Module Validation Program](https://csrc.nist.gov/projects/cryptographic-module-validation-program); [NIST SP 800-140C (approved security functions)](https://csrc.nist.gov/projects/cryptographic-module-validation-program/sp-800-140-series-supplemental-information/sp800-140c)
@@ -587,7 +587,7 @@ NIST's baselines hold 30 controls of this family. This page names 10 of them; th
 
 **JDUB partly provides.** JDUB brings a mechanism and evidence for some of the family's controls. The rest stays with the operator or the assessor.
 
-- **JDUB pieces:** Grype, OSV-Scanner, ClamAV, Falco, Cosign, Kyverno, Bundles, the intake and the update path, VictoriaMetrics, The release gate and the body of evidence.
+- **JDUB pieces:** Grype, ClamAV, Falco, Cosign, Kyverno, Bundles, the intake and the update path, VictoriaMetrics, The release gate and the body of evidence.
 - **What JDUB brings:** Flaws found before release and fixed through a signed bundle, malware scanning of images, runtime watching, and signatures checked on the way in.
 - **What stays with you:** Security alerts and advisories, which need a feed that the design does not have for CISA's known-exploited list, and the handling and retention of information.
 - **What you can hand an assessor:** Scan reports, signatures, admission logs and runtime alerts.
@@ -660,7 +660,7 @@ What was read: FedRAMP's 2026 Certification Package Overview is human-readable p
 ## What this page does not say
 
 - The design has no feed for CISA's known-exploited list, which FedRAMP's vulnerability rules use for due dates.
-- No claim of FIPS-validated cryptography. age and SOPS are not on NIST's list of approved security functions for module validation, Keycloak's FIPS mode needs jars the operator adds, and Traefik's TLS is not claimed. RKE2's own cryptographic status was not read.
+- No claim of FIPS-validated cryptography. age and SOPS are not on NIST's list of approved security functions for module validation, Keycloak's FIPS mode needs jars the operator adds, and the TLS of Istio's gateway is not claimed. RKE2's own cryptographic status was not read.
 - FedRAMP's inbox, quarterly report and message duties need a path out of an air-gapped site, which the design gives only as a courier or the site's ledger.
 - A scan is only as new as its database folder, which bounds how fast FedRAMP's vulnerability timeframes can be met.
 - No program is chosen for each ops host's time source.

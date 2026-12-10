@@ -1,0 +1,7 @@
+# standard: one node, for quick tests: what an AI agent or anyone uses when they want something fast.
+schemaVersion: 1
+kind: config
+description: One node on this computer.
+cluster:
+  label: one node (logical)
+  nodes: 1

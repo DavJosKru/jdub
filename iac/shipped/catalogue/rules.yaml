@@ -1,0 +1,60 @@
+# The rules of fleet.yaml and segments.yaml that are data: the names, the numbers and the words that `jdub fleet check` holds a fleet to.
+# Each number says where it comes from; change one only when its source changes. docs/dev/FLEET.md lists every rule and what it protects.
+# Nothing in this file is read by anything but `jdub fleet check`. The programs themselves are in catalogue.yaml.
+schemaVersion: 1
+
+kinds: [management, dsop, development, staging, production]      # the five kinds of cluster a profile can be (decision 2, named on 4 Dec 2026); exactly one cluster is of the manager kind
+manager: management                     # the kind of the one cluster that holds sign-in, Git and the security events for all the others
+environments: [development, staging, production]                 # the kinds that are environments: two of them may never be joined
+
+limits:
+  file-lines: 500                       # a file stays under this; split what outgrows it by who must approve it, not by size
+  node-days: 14                         # DoD multi-cluster design, Table 10: nodes are replaced on a time trigger, bi-weekly at a minimum
+  key-days: 730                         # NIST SP 800-57 Part 1 Rev. 5, Table 1: under 2 years for data-encryption, key-wrapping and authentication keys
+  name-servers: 8                       # mine, and not from a source: each name server is named in the delegation in the site's own DNS and needs an address that stays, so I allow 8 where the root zone has 13
+
+substrates:                             # each way of getting machines, and whether a program can announce an address on its network (an adapter reports this: decision 20)
+  ec2: {announce: false}                # only the provider can move an address from one machine to another, so a floating address cannot come from a program
+  vsphere: {announce: true}
+  baremetal: {announce: true}
+
+encryption:                             # what segments.yaml may say between segments, and the tool it means: one tool for the job (decided on 3 Dec 2026)
+  fips: IPsec through libreswan, in FIPS mode
+
+quantum:                                # what crypto.quantum says for each channel (decision 30): the word each tool is given, and none where nothing is
+  hybrid:
+    tls-group: X25519MLKEM768           # TLS 1.3: X25519 and ML-KEM-768 together, offered beside the classical groups
+    ike-additional-key-exchange: ML-KEM-768   # IKEv2 between ops hosts: a second key exchange after the classical one (RFC 9370)
+    ssh-key-exchange: mlkem768x25519-sha256   # OpenSSH's hybrid key exchange
+    secrets-recipients: age-hybrid      # SOPS files are sealed to age's hybrid recipients, which start with age1pq1
+  classical:
+    tls-group: none
+    ike-additional-key-exchange: none
+    ssh-key-exchange: none
+    secrets-recipients: age             # age's classical recipients, which start with age1
+  needs:                                # the oldest release of each tool that has the hybrid words; decision 30 says where each was read
+    go: "1.24"                          # crypto/tls offers X25519MLKEM768 by default from this release
+    istio: "1.27"                       # meshConfig.tlsDefaults.ecdhCurves, and COMPLIANCE_POLICY pqc on the control plane and on ztunnel
+    kubernetes: "1.33"                  # built with Go 1.24
+    libreswan: "5.4"                    # ML_KEM_768 in IKE_INTERMEDIATE, and IKE_ADDITIONAL_KE
+    nss: "3.118.1"                      # what libreswan 5.4 needs for ML-KEM
+    openssh: "9.9"                      # mlkem768x25519-sha256; the default from 10.0
+    openbao: "2.7"                      # TLS key-exchange preferences on its listeners
+    sops: "3.13.0"                      # takes age's hybrid recipients
+    age: "1.3.0"                        # makes them: age-keygen -pq
+
+remote:                                 # a capability that the manager cluster provides to the others, and the opening each of them needs for it
+  siem: events
+  identity-provider: sign-in
+
+distributions:                          # what each distribution gives its pods, which the host firewall trusts: cluster-cidr and service-cidr, the defaults of the RKE2 and K3s documentation
+  rke2: {pods: 10.42.0.0/16, services: 10.43.0.0/16}
+  k3s: {pods: 10.42.0.0/16, services: 10.43.0.0/16}
+
+reserved-names: [edge, ops]             # names that every cluster's zone keeps for itself: the Ready workers and the ops host, and the name servers ns1 to ns8 (as many as limits.name-servers). No exposed host may take one; ops is also the to-host of an opening that means the ops host
+
+walls: [host-firewall, firewall, nftables, tunnels, tunnel, wireguard, ipsec, segment-probe, probe]    # not modules: they follow segments.yaml, and fleet.yaml cannot switch them off
+
+# cloud services that nothing above the machines may name (the provider names of vars/lint.env are added to them), as words and then as phrases
+cloud-words: [nlb, elb, alb, clb, gwlb, eip, elasticip, route53, cloudfront, s3, ebs, efs, fsx, rds, dynamodb, sqs, sns, kms, iam, cloudwatch, cloudtrail, amazonaws, googleapis, vnet, nacl, tgw, securitygroup]
+cloud-phrases: [elastic ip, route 53, transit gateway, security group, network acl, cloud dns, secrets manager, key vault]    # a space, a dash or an underscore may stand between the words

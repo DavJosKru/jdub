@@ -7,10 +7,16 @@ __pycache__/
 ci-out/
 .jdub/
 seed-out/
+release-out/
+tools-out/
 *.tar
 *.tar.zst
+
+# The private half of the release signing key: `jdub release keygen` keeps it in your home, never here
+cosign.key
 
 # The Windows probe's throwaway Linux and its report (scripts/spikes/windows-wsl/), never committed
 scripts/spikes/windows-wsl/probe-rootfs.tar.gz
 scripts/spikes/windows-wsl/probe-report.txt
 scripts/spikes/windows-wsl/probe-report-*.txt
+.ruff_cache/

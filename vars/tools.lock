@@ -1,0 +1,14 @@
+# Written by jdub ci pin from vars/tools.env: do not edit by hand, change that file and run it again. Docs: docs/dev/TOOLS.md.
+# name|tag|download url|sha256|path inside archive (- for a raw binary)
+gitleaks|v8.30.1|https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz|551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb|gitleaks
+opengrep|v2.1.0|https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86|d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974|-
+grype|v0.122.1|https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz|f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538|grype
+syft|v1.57.2|https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz|ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b|syft
+nuclei|v3.11.1|https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip|ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6|nuclei
+nuclei-templates|v10.5.4|https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v10.5.4.zip|eafbbda9fa5a59451860076a32896487006d93d794ffb39300b70f2dd9bfde12|nuclei-templates-10.5.4/
+cosign|v3.1.6|https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64|318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6|-
+hadolint|v2.15.1|https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64|c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507|-
+shellcheck|v0.12.0|https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz|28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754|shellcheck-v0.12.0/shellcheck
+kubeconform|v0.8.0|https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz|9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883|kubeconform
+conftest|v0.71.1|https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz|c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985|conftest
+ssg-rhel9|v0.1.83|https://github.com/ComplianceAsCode/content/releases/download/v0.1.83/scap-security-guide-0.1.83.zip|9537dee6d6a8e64d4869a5d6b3acb2ed0a2748230ac671c9800bc9304621fd03|scap-security-guide-0.1.83/ssg-rhel9-ds.xml

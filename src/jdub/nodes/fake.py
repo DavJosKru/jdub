@@ -71,6 +71,18 @@ class FakeNodes(Nodes):
                         tuple(Disk(d.name, d.path, d.size_gb) for d in box["spec"].disks))
                 for name, box in sorted(self.boxes.get(cluster, {}).items())]
 
+    def clusters(self) -> List[str]:
+        """List the clusters that have machines.
+
+        Inputs:
+            None.
+        Returns:
+            Their names, sorted.
+        Calls:
+            self.boxes.items - Give one setting as a list of items separated by commas, each trimmed.
+        """
+        return sorted(name for name, boxes in self.boxes.items() if boxes)
+
     def start(self, cluster: str, names: Optional[Sequence[str]] = None) -> List[Machine]:
         """Start machines.
 

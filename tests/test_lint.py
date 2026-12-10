@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from tests import support
-from jdub import JdubError, lint, profile
+from jdub import JdubError, kinds, lint, profile
 from jdub.lint import airgap, docs, names, neutral, pin, schemas
 
 BANNED = ["Big" + " Bang", "Big" + "Bang", "big" + "bang", "twist" + "cli", "Twist" + "lock", "Prisma" + " Cloud", "prisma" + "cloud"]
@@ -345,10 +345,10 @@ class NeutralTests(Base):
         plant(self.lab, "src/jdub/nodes/cloud.py", "x = 'aws ec2 vpc'\n")
         self.assertEqual(neutral.check(self.cfg), [])
 
-    def test_the_platform_and_the_cluster_modules_are_looked_at(self):
-        """platform, core, lib and the cluster and bootstrap modules are neutral.
+    def test_the_charts_the_defaults_and_the_cluster_modules_are_looked_at(self):
+        """The charts, the Terragrunt units, the defaults and the cluster and bootstrap modules are neutral.
 
-        Other modules are not looked at.
+        Other modules (the ones that make nodes on one provider) are not looked at.
 
         Inputs:
             None.
@@ -359,15 +359,17 @@ class NeutralTests(Base):
             neutral.check
             self.assertEqual
         """
-        plant(self.lab, "platform/notes.md", "# Notes\n\nruns on vsphere\n")
-        plant(self.lab, "core/notes.md", "# Notes\n\nruns on hetzner\n")
-        plant(self.lab, "lib/notes.md", "# Notes\n\nruns on gcp\n")
-        plant(self.lab, "modules/cluster-ha/main.tf", "# azure\n")
-        plant(self.lab, "modules/bootstrap-node/main.tf", "# openstack\n")
-        plant(self.lab, "modules/nodes-aws/main.tf", "# aws\n")
+        shipped = "iac/shipped/"
+        plant(self.lab, shipped + "charts/notes.md", "# Notes\n\nruns on vsphere\n")
+        plant(self.lab, shipped + "terragrunt/notes.md", "# Notes\n\nruns on hetzner\n")
+        plant(self.lab, shipped + "defaults/notes.md", "# Notes\n\nruns on gcp\n")
+        plant(self.lab, shipped + "modules/cluster-ha/main.tf", "# azure\n")
+        plant(self.lab, shipped + "modules/bootstrap-node/main.tf", "# openstack\n")
+        plant(self.lab, shipped + "modules/nodes-aws/main.tf", "# aws\n")
         problems = neutral.check(self.cfg)
         self.assertEqual(sorted(p.split(":")[0] for p in problems),
-                         ["core/notes.md", "lib/notes.md", "modules/bootstrap-node/main.tf", "modules/cluster-ha/main.tf", "platform/notes.md"])
+                         [shipped + name for name in ("charts/notes.md", "defaults/notes.md", "modules/bootstrap-node/main.tf",
+                                                      "modules/cluster-ha/main.tf", "terragrunt/notes.md")])
 
 
 class AirgapTests(Base):
@@ -439,7 +441,7 @@ class AirgapTests(Base):
         problems = airgap.check(self.cfg)
         self.assertEqual(len(problems), 1)
         self.assertIn("src/jdub/leak.py: uses the network (http.client, socket, urllib.request)", problems[0])
-        self.assertIn("only src/jdub/seed.py may", problems[0])
+        self.assertIn("only src/jdub/ci/tools.py, src/jdub/seed.py may", problems[0])
 
     def test_importing_the_module_from_its_package_is_found_too(self):
         """'from urllib import request' is the same thing as 'import urllib.request'.
@@ -847,10 +849,10 @@ class DocsTests(Base):
 
 
 class SchemasTests(Base):
-    """The schemas are valid, and every profile and example follows the schema its kind names."""
+    """The schemas are valid, and every configuration file and example follows the schema its kind names."""
 
     def test_the_repository_follows_its_schemas(self):
-        """The four schemas, the profile and the examples pass.
+        """The schemas, the shipped defaults and the examples pass.
 
         Inputs:
             None.
@@ -890,21 +892,21 @@ class SchemasTests(Base):
         Calls:
             plant - Write a file into a lab, making its folder.
             self.assertRaises
-            profile.read_schema
+            kinds.read_schema
             self.assertIn
             profile.load
-            profile.check_file
+            kinds.check_file
             self.assertEqual
         """
-        plant(self.lab, "schemas/profile.schema.json", "{ nope")
+        plant(self.lab, "schemas/config.schema.json", "{ nope")
         with self.assertRaises(JdubError) as caught:
-            profile.read_schema(self.cfg, "profile")
-        self.assertIn("the schema profile.schema.json cannot be read", str(caught.exception))
+            kinds.read_schema(self.cfg, "config")
+        self.assertIn("the schema config.schema.json cannot be read", str(caught.exception))
         with self.assertRaises(JdubError) as caught:
-            profile.load(self.cfg, "A")
-        self.assertIn("profile.schema.json cannot be read", str(caught.exception))
-        kind, problems = profile.check_file(self.cfg, self.lab.root / "live" / "A" / "profile.yaml")
-        self.assertEqual(kind, "profile")
+            profile.load(self.cfg, "standard")
+        self.assertIn("config.schema.json cannot be read", str(caught.exception))
+        kind, problems = kinds.check_file(self.cfg, self.lab.root / "iac" / "shipped" / "defaults" / "base.yaml")
+        self.assertEqual(kind, "config")
         self.assertEqual(len(problems), 1)
 
     def test_a_schema_needs_a_title_and_the_type_object(self):
@@ -961,8 +963,8 @@ class SchemasTests(Base):
             self.assertEqual
             self.assertIn
         """
-        change(self.lab, "live/A/profile.yaml", "distribution: k3s ", "distribution: nonsense ")
-        found = mentions(schemas.check(self.cfg), "live/A/profile.yaml: ")
+        change(self.lab, "iac/shipped/defaults/base.yaml", "distribution: k3s ", "distribution: nonsense ")
+        found = mentions(schemas.check(self.cfg), "iac/shipped/defaults/base.yaml: ")
         self.assertEqual(len(found), 1, found)
         self.assertIn("distribution", found[0])
 
@@ -1034,7 +1036,7 @@ class PinTests(Base):
             pin.jobs
         """
         self.assertEqual(pin.check(self.cfg), [])
-        self.assertEqual(set(pin.digests(self.cfg)), {"pipeline.env", "ci-tools.lock"})
+        self.assertEqual(set(pin.digests(self.cfg)), {"pipeline.env"})
         self.assertGreater(len(pin.jobs(self.cfg)), 30)
         self.assertEqual(pin.jobs(self.cfg)["ruff"], "unit-test")
 
@@ -1050,11 +1052,11 @@ class PinTests(Base):
             self.assertEqual
             self.assertIn
         """
-        path = self.lab.root / "pipelines" / "shared" / "ci-tools.lock"
+        path = self.lab.root / "pipelines" / "shared" / "pipeline.env"
         path.write_text(path.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
         found = pin.check(self.cfg)
         self.assertEqual(len(found), 1)
-        self.assertIn("pipelines/shared/ci-tools.lock changed since it was pinned", found[0])
+        self.assertIn("pipelines/shared/pipeline.env changed since it was pinned", found[0])
         self.assertIn("scripts/pin_pipeline.py", found[0])
 
     def test_a_file_that_was_added_or_removed_is_found(self):
@@ -1068,12 +1070,16 @@ class PinTests(Base):
             plant - Write a file into a lab, making its folder.
             self.assertEqual
             pin.check
+            self.assertIn
+            mentions - Pick the problems that hold every one of the words.
         """
         plant(self.lab, "pipelines/shared/extra.env", "A=1\n")
         self.assertEqual(pin.check(self.cfg), ["pipelines/shared/extra.env is not pinned"])
         (self.lab.root / "pipelines" / "shared" / "extra.env").unlink()
-        (self.lab.root / "pipelines" / "shared" / "ci-tools.lock").unlink()
-        self.assertEqual(pin.check(self.cfg), ["pipelines/shared/ci-tools.lock is pinned and gone"])
+        (self.lab.root / "pipelines" / "shared" / "pipeline.env").unlink()
+        found = pin.check(self.cfg)
+        self.assertIn("pipelines/shared/pipeline.env is pinned and gone", found)
+        self.assertEqual(len(mentions(found, "pipeline.env cannot be read", "cannot be compared")), 1, found)
 
     def test_a_missing_pin_file_says_how_to_make_one(self):
         """Without PINNED nothing can be compared.
@@ -1112,7 +1118,7 @@ class PinTests(Base):
         self.assertEqual(pin.check(self.cfg), [])
         text = written.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# The pipeline JDUB shares with SAM, pinned"))
-        self.assertEqual([l.split()[1] for l in text.splitlines() if not l.startswith("#")], ["ci-tools.lock", "pipeline.env"])
+        self.assertEqual([l.split()[1] for l in text.splitlines() if not l.startswith("#")], ["pipeline.env"])
         self.assertNotIn("\r", text)
 
     def test_a_job_the_definition_does_not_list_is_found(self):
@@ -1129,8 +1135,8 @@ class PinTests(Base):
             self.assertEqual
             pin.check
         """
-        change(self.lab, "pipelines/definition.yaml", "  hadolint: {use: true, stage: compliance-check}\n", "")
-        self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml does not list the shared job hadolint: take it, or say why not"])
+        change(self.lab, "pipelines/definition.yaml", "  ruff: {use: true, stage: unit-test}\n", "")
+        self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml does not list the shared job ruff: take it, or say why not"])
 
     def test_a_job_the_shared_pipeline_lacks_is_found(self):
         """A job in the definition that the pipeline does not have is reported.
@@ -1144,8 +1150,8 @@ class PinTests(Base):
             self.assertEqual
             pin.check
         """
-        change(self.lab, "pipelines/definition.yaml", "  verify: {use: true, stage: release}\n",
-               "  verify: {use: true, stage: release}\n  ghost: {use: true, stage: build}\n")
+        change(self.lab, "pipelines/definition.yaml", "  ruff: {use: true, stage: unit-test}\n",
+               "  ruff: {use: true, stage: unit-test}\n  ghost: {use: true, stage: build}\n")
         self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml lists the job ghost, which the shared pipeline does not have"])
 
     def test_a_job_in_another_stage_is_found(self):
@@ -1181,6 +1187,49 @@ class PinTests(Base):
         line = next(l for l in text.splitlines() if l.strip().startswith("e2e-sam:"))
         change(self.lab, "pipelines/definition.yaml", line, "  e2e-sam: {use: false, stage: e2e}")
         self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml: the job e2e-sam is off and gives no reason"])
+
+    def test_an_own_job_is_checked_for_its_stage_its_mode_its_files_and_its_reason(self):
+        """An own job is checked for its stage, mode, files and reason.
+
+        A job that only JDUB runs needs a stage of the shared pipeline, a mode, when image or nothing, its files and a reason, and may not be a shared job.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.assertEqual
+            pin.check
+            plant - Write a file into a lab, making its folder.
+            mentions - Pick the problems that hold every one of the words.
+        """
+        path = self.lab.root / "pipelines" / "definition.yaml"
+        text = path.read_text(encoding="utf-8")
+        head = text[:text.index("own:\n")]
+        self.assertEqual(pin.check(self.cfg), [])
+        good = "{stage: scan-image, mode: gate, when: image, artifacts: x, reason: y}"
+
+        def found(own: str):
+            """Put an own section into the definition and check the pin.
+
+            Inputs:
+                own: the lines under own:.
+            Returns:
+                The problems.
+            Calls:
+                plant - Write a file into a lab, making its folder.
+                pin.check
+            """
+            plant(self.lab, "pipelines/definition.yaml", head + "own:\n" + own)
+            return pin.check(self.cfg)
+
+        self.assertEqual(found(f"  scan: {good}\n"), [])
+        self.assertEqual(len(mentions(found(f"  ruff: {good}\n"), "the own job ruff is also a job of the shared pipeline")), 1)
+        self.assertEqual(len(mentions(found("  scan: {stage: nowhere, mode: gate, artifacts: x, reason: y}\n"), "the own job scan is in stage nowhere")), 1)
+        self.assertEqual(len(mentions(found("  scan: {stage: scan-image, mode: loud, artifacts: x, reason: y}\n"), "the own job scan has the mode loud")), 1)
+        self.assertEqual(len(mentions(found("  scan: {stage: scan-image, mode: gate, when: sometimes, artifacts: x, reason: y}\n"), "runs when 'sometimes'")), 1)
+        self.assertEqual(found("  scan: {stage: scan-image, mode: gate}\n"), ["pipelines/definition.yaml: the own job scan gives no artifacts",
+                                                                              "pipelines/definition.yaml: the own job scan gives no reason"])
 
     def test_an_unreadable_definition_is_a_problem_not_a_crash(self):
         """A definition that is not YAML, or has no jobs, is reported.

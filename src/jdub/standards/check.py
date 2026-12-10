@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from jdub.standards import data as source
 
-PLACES = ("A", "DSOP", "B", "C", "D", "OPS", "PIPE")
+PLACES = ("standard", "local-dev", "DSOP", "development", "staging", "production", "OPS", "PIPE")
 MARKS = ("on", "opt", "job", "prod")
 STATES = ("built", "in-sam", "partly", "designed")
 FITS = ("mechanism", "helps", "use")

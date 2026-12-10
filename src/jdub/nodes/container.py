@@ -240,6 +240,19 @@ class ContainerNodes(Nodes):
         """
         return [self.describe(record, cluster) for record in self.rt.containers({CLUSTER: cluster})]
 
+    def clusters(self) -> List[str]:
+        """List the clusters that have containers on this computer, running or not.
+
+        Inputs:
+            None.
+        Returns:
+            Their names, sorted.
+        Calls:
+            self.rt.containers
+        """
+        found = {str(record.get("Config", {}).get("Labels", {}).get(CLUSTER, "")) for record in self.rt.containers({CLUSTER: ""})}
+        return sorted(name for name in found if name)
+
     def start(self, cluster: str, names: Optional[Sequence[str]] = None) -> List[Machine]:
         """Start containers that are stopped.
 

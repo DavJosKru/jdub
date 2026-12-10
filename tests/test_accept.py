@@ -1,4 +1,7 @@
-"""The acceptance run: that it reports truthfully (PASS, FAIL and SKIP each mean one thing), blocks what depends on a failure, and always cleans up."""
+"""The acceptance run.
+
+That it reports truthfully (PASS, FAIL and SKIP each mean one thing), blocks what depends on a failure, and always cleans up.
+"""
 import datetime
 import json
 import unittest
@@ -10,13 +13,16 @@ from jdub.proc import Result
 from jdub.runtime_fake import FakeRuntime
 
 NOW = datetime.datetime(2026, 11, 14, 19, 30, 0, tzinfo=datetime.timezone.utc)
-NAMES = ["container runtime answers", "seed is on this machine", "A1 comes up (one node)", "the network has no way out", "jdub status says running",
+NAMES = ["container runtime answers", "seed is on this machine", "standard comes up (one node)", "the network has no way out", "jdub status says running",
          "the ops host works", "data survives down and up", "idle memory is inside the budget", "destroy --purge leaves nothing",
-         "A3 comes up (three nodes)", "the cluster survives losing its first node", "the lost node rejoins", "destroy --purge leaves nothing (A3)"]
+         "local-dev comes up (three nodes)", "the cluster survives losing its first node", "the lost node rejoins", "destroy --purge leaves nothing (local-dev)"]
 
 
 class Tweaked(FakeRuntime):
-    """A fake runtime whose answers a test can change: tweak(name, argv) may return a Result to use instead of the usual one."""
+    """A fake runtime whose answers a test can change.
+
+    Tweak(name, argv) may return a Result to use instead of the usual one.
+    """
 
     tweak = None
 
@@ -74,11 +80,11 @@ class Base(unittest.TestCase):
         self.rt = rt or self.lab.runtime()
         return accept.run(self.lab.cfg, self.rt, self.lines.append, keep, self.clock.sleep, self.clock, lambda: NOW)
 
-    def started(self, variant="A1", **runtime):
+    def started(self, variant="standard", **runtime):
         """Make an Acceptance and start its cluster, so that one step can be tried alone.
 
         Inputs:
-            variant: A1 or A3.
+            variant: standard or local-dev.
             runtime: FakeRuntime arguments.
         Returns:
             The Acceptance.
@@ -134,6 +140,31 @@ class RunTests(Base):
         self.assertTrue(report.text().endswith("13 passed, 0 failed, 0 skipped: milestone M1 acceptance PASSED"))
         self.assertEqual(report.runtime, "fake 0.0")
         self.nothing_left()
+
+    def test_your_own_configuration_is_not_read(self):
+        """The run proves what JDUB makes.
+
+        Files in your configuration folder, even a broken one, change nothing and are not opened.
+
+        A file that switches the registry and the DNS off, opens the network and asks for three nodes is there, and so is a broken file for the cluster of the run.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.run_all - Run the whole acceptance and return its report.
+            self.assertEqual
+            self.assertTrue
+        """
+        folder = self.lab.root / "iac" / "config"
+        (folder / "clusters" / "jdub-accept").mkdir(parents=True)
+        (folder / "all.yaml").write_text("schemaVersion: 1\nkind: config\ncluster:\n  nodes: 3\n  domain: mine.example\nnetwork:\n  isolated: false\n"
+                                         "programs:\n  ops-registry: {enabled: false}\n  ops-dns: {enabled: false}\n", encoding="utf-8")
+        (folder / "clusters" / "jdub-accept" / "cluster.yaml").write_text("cluster: [this is not YAML\n", encoding="utf-8")
+        report = self.run_all()
+        self.assertEqual([s["status"] for s in report.steps], ["PASS"] * 13)
+        self.assertTrue(any("no kubeconfig was written" in line for line in self.lines))
 
     def test_the_memory_table_is_in_the_report(self):
         """The idle figures are kept, shown in the text, and written to the data.
@@ -224,7 +255,7 @@ class RunTests(Base):
             self.assertIn
             self.assertEqual
         """
-        self.lab.cfg.values["JDUB_ACCEPT_CLUSTER"] = "jdub-a"
+        self.lab.cfg.values["JDUB_ACCEPT_CLUSTER"] = "jdub-local"
         with self.assertRaises(JdubError) as caught:
             self.run_all()
         self.assertIn("give it another name", str(caught.exception))
@@ -247,7 +278,7 @@ class RunTests(Base):
             self.assertTrue
             self.nothing_left - Assert that the runtime holds nothing and the state folder has no trace of the cluster.
         """
-        self.started("A3")
+        self.started("local-dev")
         self.lines.clear()
         report = accept.run(self.lab.cfg, self.rt, self.lines.append, False, self.clock.sleep, self.clock, lambda: NOW)
         self.assertIn("removing what an earlier acceptance run left in jdub-accept", self.lines)
@@ -297,9 +328,9 @@ class RunTests(Base):
         self.assertIn("container runtime: not reached", report.text())
 
     def test_a_failed_start_blocks_what_needs_it_and_still_cleans_up(self):
-        """When A1 fails to come up, the five checks that need it are skipped and the removal still runs.
+        """When standard fails to come up, the five checks that need it are skipped and the removal still runs.
 
-        A3 is tried too (it can fail the same way), and nothing is left.
+        local-dev is tried too (it can fail the same way), and nothing is left.
 
         Inputs:
             None.
@@ -386,7 +417,7 @@ class StepTests(Base):
             self.assertEqual
             self.assertIn
         """
-        acc = self.started("A3")
+        acc = self.started("local-dev")
         self.assertEqual(acc.state()[0], "PASS")
         acc.ctx.nodes.stop("jdub-accept", ["jdub-accept-node-3"])
         word, detail = acc.state()
@@ -592,7 +623,7 @@ class StepTests(Base):
             self.assertEqual
             self.assertIn
         """
-        acc = self.started("A3")
+        acc = self.started("local-dev")
         word, detail = acc.failover()
         self.assertEqual(word, "PASS")
         self.assertIn("jdub-accept-node-1 stopped, and the API answered through jdub-accept-node-2", detail)
@@ -615,7 +646,7 @@ class StepTests(Base):
             self.assertIn
         """
         self.lab.cfg.values["JDUB_FAILOVER_WAIT"] = "5"
-        acc = self.started("A3")
+        acc = self.started("local-dev")
         self.rt.stop("jdub-accept-node-2")
         word, detail = acc.failover()
         self.assertEqual(word, "FAIL")

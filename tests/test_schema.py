@@ -128,7 +128,7 @@ class RepositorySchemaTests(unittest.TestCase):
             self.assertEqual
             schema.unsupported
         """
-        for kind in ("jdub", "profile", "app", "workspace"):
+        for kind in ("config", "app", "workspace"):
             data = json.loads((support.REPO / "schemas" / f"{kind}.schema.json").read_text(encoding="utf-8"))
             self.assertEqual(schema.unsupported(data), [], kind)
 

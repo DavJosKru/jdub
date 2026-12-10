@@ -8,7 +8,7 @@ from tests import support
 from jdub.standards import data as source
 
 REPO = support.REPO
-PLACES = ("A", "DSOP", "B", "C", "D", "OPS", "PIPE")
+PLACES = ("standard", "local-dev", "DSOP", "development", "staging", "production", "OPS", "PIPE")
 LABELS = {"on": "On by default", "opt": "Off unless switched on", "job": "Pipeline jobs", "prod": "Production only"}
 START = {"L": "Low", "M": "Moderate", "H": "High", "-": "none of the three"}
 
@@ -118,6 +118,47 @@ class AppsPageTests(unittest.TestCase):
         self.assertIn(f"{count['partly']} are partly built and {count['designed']} are design only", self.text)
         for state in ("built", "in-sam", "partly", "designed"):
             self.assertTrue(has(self.lines, f"| `{state}` | {count[state]} | " + self.data["apps"]["states"][state] + " |"), state)
+
+    def test_the_opening_says_on_which_days_the_addresses_were_opened(self):
+        """The opening gives the day most addresses were opened and names the ones opened on another day.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            Counter
+            self.assertTrue
+            self.assertEqual
+            self.assertIn
+        """
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+        def say(iso):
+            """Write a date as the pages do.
+
+            Inputs:
+                iso: a date as 2026-11-16.
+            Returns:
+                For example 16 Nov 2026.
+            Calls:
+                None.
+            """
+            year, month, date = iso.split("-")
+            return f"{int(date)} {months[int(month) - 1]} {year}"
+
+        web = {row["id"]: row for row in self.data["links"]["links"] if row["kind"] == "web"}
+        used = {name for row in self.apps + self.data["apps"]["brought"] for name in row["links"] if name in web}
+        days = Counter(web[name]["read"] for name in used)
+        main = max(days, key=lambda one: (days[one], one))
+        sentence = next(line for line in self.lines if line.startswith("Every address below was opened on "))
+        self.assertTrue(sentence.startswith(f"Every address below was opened on {say(main)}"), sentence)
+        self.assertEqual(sentence.count("except"), 1 if len(days) > 1 else 0, sentence)
+        for later in sorted(set(days) - {main}):
+            late = sorted(web[name]["name"] for name in used if web[name]["read"] == later)
+            self.assertIn(f"which {'were' if len(late) > 1 else 'was'} opened on {say(later)}", sentence)
+            for one in late:
+                self.assertIn(one, sentence)
 
     def test_each_level_lists_its_apps_with_the_counts_of_what_is_built(self):
         """Each mark of each level lists its apps in file order, with how many and how many are built.

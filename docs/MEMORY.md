@@ -22,11 +22,11 @@ A table of what each part of your cluster uses, and whether it fits the budget.
 An example of the shape, with made-up numbers that only show the layout:
 
 ```
-memory in use by jdub-a (idle)
-  jdub-a-node-1    server           NNN.N MiB
-  jdub-a-registry  registry          NN.N MiB
-  jdub-a-garage    object-store      NN.N MiB
-  jdub-a-dns       dns               NN.N MiB
+memory in use by jdub-local (idle)
+  jdub-local-node-1  server         NNN.N MiB
+  jdub-local-registry  registry     NN.N MiB
+  jdub-local-garage  object-store   NN.N MiB
+  jdub-local-dns   dns              NN.N MiB
   total                             NNN.N MiB
   budget for the whole platform      6144 MiB
   left for what arrives with M2 to M5  NNNN.N MiB
@@ -36,16 +36,16 @@ memory in use by jdub-a (idle)
 
 | What | Measured |
 | --- | --- |
-| One node (A1), idle | 529.9 MiB (the node container: k3s with CoreDNS and the local-path provisioner) |
-| Three nodes (A3), idle | not measured yet |
+| One node (`standard`), idle | 529.9 MiB (the node container: k3s with CoreDNS and the local-path provisioner) |
+| Three nodes (`local-dev`), idle | not measured yet |
 | Helper containers | 24.2 MiB: registry 7.2, object store 4.9, DNS 12.1 |
-| A1 and the helpers together | 554.1 MiB of the 6144 MiB budget, which leaves 5589.9 MiB for what M2 to M5 add |
+| `standard` and the helpers together | 554.1 MiB of the 6144 MiB budget, which leaves 5589.9 MiB for what M2 to M5 add |
 
-These come from `./jdub accept` on 2026-11-15 (17:16 UTC): Docker 29.8.0 inside WSL 2 on Windows, cgroup v1, 11.7 GB offered to containers, 8 processors, read from `docker stats` 60 seconds after the cluster was ready. That is one computer and one run, so read them as a first figure, not a promise. `./jdub accept` measures one node only. To see three, stop your own cluster (`./jdub down`), then run `./jdub up --profile A3 --name three` and `./jdub measure --settle --name three`; two clusters that run at once need different `JDUB_API_PORT` and `JDUB_REGISTRY_PORT` settings. The report keeps the idle table. The figures the stand-in runtime prints in tests are made up and are never shown here.
+These come from `./jdub accept` on 2026-11-15 (17:16 UTC): Docker 29.8.0 inside WSL 2 on Windows, cgroup v1, 11.7 GB offered to containers, 8 processors, read from `docker stats` 60 seconds after the cluster was ready. That is one computer and one run, so read them as a first figure, not a promise. `./jdub accept` measures one node only. To see three, stop your own cluster (`./jdub down`), then run `./jdub up --profile local-dev --name three` and `./jdub measure --settle --name three`; two clusters that run at once need different `JDUB_API_PORT` and `JDUB_REGISTRY_PORT` settings. The report keeps the idle table. The figures the stand-in runtime prints in tests are made up and are never shown here.
 
 ## If the cluster does not fit your computer
 
 - Give the container runtime more memory: Docker Desktop's Settings, Resources on a Mac, and the `.wslconfig` file on Windows ([Installation](INSTALLATION.md)).
-- Use one node (`A1`) rather than three.
+- Use one node (`standard`) rather than three (`local-dev`).
 - `JDUB_OPS_MEMORY_MB` limits each helper container (256 by default).
 - The warning at `up` (`the runtime offers N GB ...`) comes from `JDUB_MIN_MEMORY_MB`.

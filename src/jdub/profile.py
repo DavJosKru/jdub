@@ -1,22 +1,27 @@
-"""Profiles: a profile is a values file (live/A/profile.yaml), not different code. This reads one, checks it against its schema and picks a variant."""
+"""Profiles: a profile is a file of values (iac/shipped/defaults/profiles/NAME.yaml, or yours in iac/config/profiles), not different code.
+
+This turns the merged configuration of a cluster (config.py) into the Profile that `jdub up` and the other commands work from.
+"""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional, Tuple
 
-from jdub import JdubError, schema, yamlish
+from jdub import config
 from jdub.nodes import WHERE
 from jdub.settings import Settings
+
+ALIASES = {"A": "standard", "A1": "standard", "A3": "local-dev"}       # the first names of the two profiles on one computer: an older SAM's helm button asks for A
+HOME_NAME = "jdub-local"                                               # the cluster a profile makes when no name is given
+EARLIER_NAMES = {HOME_NAME: "jdub-a"}                                  # a cluster made before the rename keeps the name it was made with
+PLANNED = "development, staging, production and dsop (RKE2 on real machines or in a cloud account)"
 
 
 @dataclass(frozen=True)
 class Profile:
-    """One profile with its variant chosen: the shape of the cluster that `jdub up` makes."""
+    """One profile, read for one cluster: the shape of the cluster that `jdub up` makes, and the whole configuration it came from."""
 
-    id: str                     # A
-    variant: str                # A1 or A3
+    variant: str                # the profile: standard, local-dev or the name of one of yours
     name: str                   # the cluster's name: it prefixes every container, network and volume
     label: str                  # one node (logical) ...
     nodes: int
@@ -25,6 +30,7 @@ class Profile:
     substrate: str
     services: Tuple[str, ...]   # the ops host containers
     node_memory_mb: int
+    config: config.Config       # every value of the cluster and the file it came from
 
     @property
     def ha(self) -> bool:
@@ -40,88 +46,40 @@ class Profile:
         return self.nodes >= 3
 
 
-def read_schema(cfg: Settings, kind: str) -> Dict[str, Any]:
-    """Read one of the schemas in schemas/.
-
-    Inputs:
-        cfg: the settings.
-        kind: jdub, profile, app or workspace.
-    Returns:
-        The schema. A schema that is missing or is not JSON is an error that names it.
-    Calls:
-        JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
-        open
-        json.load - parses JSON from a file
-    """
-    path = cfg.root / "schemas" / f"{kind}.schema.json"
-    if not path.is_file():
-        raise JdubError(f"the schema {path.name} is missing from the schemas folder")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError) as bad:
-        raise JdubError(f"the schema {path.name} cannot be read: {bad}") from None
-
-
-def check_file(cfg: Settings, path: Path) -> Tuple[str, list]:
-    """Check a YAML file against the schema its `kind` names.
-
-    Inputs:
-        cfg: the settings.
-        path: the file.
-    Returns:
-        (the kind, the problems); the kind is "" when the file does not name one.
-    Calls:
-        yamlish.load_file - Read a YAML file.
-        schema.validate - Check a value read from a file against a whole schema.
-        read_schema - Read one of the schemas in schemas/.
-    """
-    try:
-        data = yamlish.load_file(str(path))
-    except (yamlish.YamlError, OSError) as bad:
-        return "", [str(bad)]
-    kind = data.get("kind", "") if isinstance(data, dict) else ""
-    if kind not in ("jdub", "profile", "app", "workspace"):
-        return "", [f"{path.name}: needs a line 'kind:' with one of jdub, profile, app or workspace"]
-    try:
-        return kind, schema.validate(data, read_schema(cfg, kind))
-    except JdubError as bad:
-        return kind, [str(bad)]
-
-
 def load(cfg: Settings, wanted: str = "", name: str = "") -> Profile:
-    """Read a profile and choose its variant.
+    """Read the configuration of a cluster and make its Profile.
 
     Inputs:
         cfg: the settings.
-        wanted: A, A1 or A3 (empty: JDUB_PROFILE).
-        name: a cluster name to use in place of the profile's own (to run a second cluster beside the first).
+        wanted: a profile (A, A1 and A3 still work); empty means the cluster's file, all.yaml or JDUB_PROFILE, in that order.
+        name: a cluster name to use in place of the one a profile makes when no name is given (to run a second cluster beside the first).
     Returns:
-        The Profile.
+        The Profile. The services are the ops host programs that the configuration switches on.
     Calls:
-        JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
-        check_file - Check a YAML file against the schema its `kind` names.
-        yamlish.load_file - Read a YAML file.
-        Profile - One profile with its variant chosen: the shape of the cluster that `jdub up` makes.
+        config.resolve - Read the configuration of a cluster: the profile, the files of the stack, and the merge of them.
+        Profile - One profile, read for one cluster: the shape of the cluster that `jdub up` makes, and the whole configuration it came from.
+        config.OPS.items
     """
-    wanted = wanted or cfg.get("JDUB_PROFILE")
-    letter = wanted.rstrip("0123456789") or wanted
-    path = cfg.root / "live" / letter / "profile.yaml"
-    if not path.is_file():
-        built = sorted(p.parent.name for p in (cfg.root / "live").glob("*/profile.yaml"))
-        raise JdubError(f"there is no profile {wanted!r}: live/{letter}/profile.yaml does not exist (profiles built so far: {', '.join(built) or 'none'}). "
-                        "Profiles B, C and D, and the DSOP cluster, arrive with milestone M7")
-    kind, bad = check_file(cfg, path)
-    if bad or kind != "profile":
-        raise JdubError(f"live/{letter}/profile.yaml is not a valid profile: " + "; ".join(bad or [f"its kind is {kind!r}"]))
-    data = yamlish.load_file(str(path))
-    variant = wanted if wanted != letter else data["default"]
-    if variant not in data["variants"]:
-        raise JdubError(f"the profile {letter} has no variant {variant!r}; its variants are {', '.join(data['variants'])}")
-    pick = data["variants"][variant]
-    return Profile(id=letter, variant=variant, name=name or data["name"], label=str(pick.get("label", variant)), nodes=int(pick["nodes"]),
-                   domain=str(data["domain"]), distribution=str(data["distribution"]), substrate=str(data["substrate"]),
-                   services=tuple((data.get("ops") or {}).get("services") or ()), node_memory_mb=int(data.get("nodeMemoryMb") or 0))
+    cluster = name or HOME_NAME
+    conf = config.resolve(cfg, cluster, wanted, ALIASES)
+    shape = conf.cluster
+    nodes = int(shape["nodes"])
+    return Profile(variant=conf.profile, name=cluster, label=str(shape.get("label") or f"{nodes} node(s)"), nodes=nodes, domain=str(shape["domain"]),
+                   distribution=str(shape["distribution"]), substrate=str(shape["substrate"]),
+                   services=tuple(role for role, program in config.OPS.items() if conf.on(program)), node_memory_mb=int(shape.get("nodeMemoryMb") or 0), config=conf)
+
+
+def later(profile: Profile) -> Tuple[str, ...]:
+    """List the programs that the configuration switches on and that nothing installs yet.
+
+    Inputs:
+        profile: the profile.
+    Returns:
+        Their names, sorted: the apps arrive with milestones M2 to M5, and until then a line that switches one on is only recorded.
+    Calls:
+        None.
+    """
+    return tuple(sorted(name for name, program in profile.config.programs.items() if program.enabled and name not in config.DEPLOYED))
 
 
 def describe(profile: Profile) -> str:
@@ -130,11 +88,25 @@ def describe(profile: Profile) -> str:
     Inputs:
         profile: the profile.
     Returns:
-        For example "A1: one node (logical), k3s in containers".
+        For example "standard: one node (logical), k3s in containers".
     Calls:
         WHERE.get
     """
     return f"{profile.variant}: {profile.label}, {profile.distribution} {WHERE.get(profile.substrate, profile.substrate)}"
+
+
+def typed(cluster: str, words: str) -> str:
+    """Write a jdub command the way a person types it for one cluster.
+
+    Inputs:
+        cluster: the cluster's name (empty: the one a profile makes when no name is given).
+        words: the command and its options, for example destroy --purge.
+    Returns:
+        jdub and the words, with --name and the cluster's name added when the cluster is not the one a profile makes when no name is given.
+    Calls:
+        None.
+    """
+    return f"jdub {words}" + ("" if cluster in ("", HOME_NAME) else f" --name {cluster}")
 
 
 def other_shape(found: int, profile: Profile) -> Optional[str]:
@@ -146,9 +118,10 @@ def other_shape(found: int, profile: Profile) -> Optional[str]:
     Returns:
         A sentence, or None when the shapes agree.
     Calls:
-        None.
+        typed - Write a jdub command the way a person types it for one cluster.
     """
     if found == profile.nodes:
         return None
+    again = typed(profile.name, f"up --profile {profile.variant}")
     return (f"the cluster {profile.name} already has {found} node(s) and {profile.variant} asks for {profile.nodes}: "
-            f"'jdub destroy --purge' removes it with its data, then 'jdub up --profile {profile.variant}' makes the new one")
+            f"'{typed(profile.name, 'destroy --purge')}' removes it with its data, then '{again}' makes the new one")

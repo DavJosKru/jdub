@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JDUB segments",
+  "description": "segments.yaml: who may talk to whom. Anything not listed is refused on every machine. A guard file: it changes only by a reviewed merge request with a signed approval. The tool named by encryption is checked against iac/shipped/catalogue/rules.yaml, and the openings against fleet.yaml, by `jdub fleet check`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "default",
+    "encryption",
+    "network",
+    "segments",
+    "openings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "segments"
+    },
+    "default": {
+      "const": "deny"
+    },
+    "encryption": {
+      "type": "string"
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "range"
+      ],
+      "properties": {
+        "range": {
+          "type": "string"
+        }
+      }
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/definitions/label"
+      }
+    },
+    "openings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/opening"
+      }
+    }
+  },
+  "definitions": {
+    "label": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "end": {
+      "description": "A segment name, a list of them, or the word environments.",
+      "type": [
+        "string",
+        "array"
+      ],
+      "pattern": "^[a-z][a-z0-9-]{0,30}$",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/label"
+      }
+    },
+    "opening": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "from",
+        "to",
+        "ports",
+        "why"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/label"
+        },
+        "from": {
+          "$ref": "#/definitions/end"
+        },
+        "to": {
+          "$ref": "#/definitions/end"
+        },
+        "to-host": {
+          "$ref": "#/definitions/label"
+        },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "mode": {
+          "enum": [
+            "read-only"
+          ]
+        },
+        "why": {
+          "type": "string",
+          "minLength": 12
+        }
+      }
+    }
+  }
+}

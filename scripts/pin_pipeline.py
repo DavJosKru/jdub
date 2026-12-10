@@ -4,8 +4,9 @@
     python3 scripts/pin_pipeline.py            write the pin file
     python3 scripts/pin_pipeline.py --check    only check it (the same as: jdub lint pin)
 
-Run it after taking a newer pipeline over from SAM on purpose: copy the new pipeline.env and ci-tools.lock into pipelines/shared/, update
-pipelines/definition.yaml for any job that is new, then run this and read the difference in Git before you commit it.
+Run it after taking a newer pipeline over from SAM on purpose: copy the new pipeline.env into pipelines/shared/, update
+pipelines/definition.yaml for any job that is new, then run this and read the difference in Git before you commit it. The tools are not part of it: they are
+JDUB's own list (vars/tools.env).
 """
 from __future__ import annotations
 

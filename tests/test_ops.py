@@ -58,7 +58,7 @@ class SpecTests(unittest.TestCase):
     """What is asked of the adapter for the three services."""
 
     def setUp(self):
-        """Make a lab, the profile of A1 and the lock.
+        """Make a lab, the profile of standard and the lock.
 
         Inputs:
             None.
@@ -72,7 +72,7 @@ class SpecTests(unittest.TestCase):
         """
         self.lab = support.Lab()
         self.addCleanup(self.lab.close)
-        self.profile = profiles.load(self.lab.cfg, "A1")
+        self.profile = profiles.load(self.lab.cfg, "standard")
         self.lock = Lock.read(self.lab.cfg)
 
     def specs(self, chosen=None):
@@ -101,7 +101,7 @@ class SpecTests(unittest.TestCase):
         """
         registry, garage, dns = self.specs()
         self.assertEqual([(s.name, s.role) for s in (registry, garage, dns)],
-                         [("jdub-a-registry", "registry"), ("jdub-a-garage", "object-store"), ("jdub-a-dns", "dns")])
+                         [("jdub-local-registry", "registry"), ("jdub-local-garage", "object-store"), ("jdub-local-dns", "dns")])
         self.assertEqual([s.image for s in (registry, garage, dns)], [self.lock.image(k) for k in ("registry", "garage", "coredns")])
 
     def test_registry(self):
@@ -210,8 +210,8 @@ class WatchTests(unittest.TestCase):
         self.lab = support.Lab()
         self.addCleanup(self.lab.close)
         self.nodes = FakeNodes()
-        self.specs = ops.service_specs(profiles.load(self.lab.cfg, "A1"), self.lab.cfg, Lock.read(self.lab.cfg), KEYS)
-        self.nodes.create("jdub-a", self.specs)
+        self.specs = ops.service_specs(profiles.load(self.lab.cfg, "standard"), self.lab.cfg, Lock.read(self.lab.cfg), KEYS)
+        self.nodes.create("jdub-local", self.specs)
         self.names = [s.name for s in self.specs]
         self.lines, self.pauses = [], []
 
@@ -225,7 +225,7 @@ class WatchTests(unittest.TestCase):
         Calls:
             ops.watch
         """
-        return ops.watch(self.nodes, "jdub-a", names or self.names, self.lines.append, self.pauses.append)
+        return ops.watch(self.nodes, "jdub-local", names or self.names, self.lines.append, self.pauses.append)
 
     def test_all_running_says_nothing(self):
         """After a pause of two seconds, silence.
@@ -254,10 +254,10 @@ class WatchTests(unittest.TestCase):
             self.watch - Watch the services.
             self.assertIn
         """
-        self.nodes.stop("jdub-a", ["jdub-a-garage"])
-        self.assertEqual(self.watch(), ["jdub-a-garage"])
+        self.nodes.stop("jdub-local", ["jdub-local-garage"])
+        self.assertEqual(self.watch(), ["jdub-local-garage"])
         (line,) = self.lines
-        self.assertIn("warning: jdub-a-garage stopped right after it started ((fake log of jdub-a-garage))", line)
+        self.assertIn("warning: jdub-local-garage stopped right after it started ((fake log of jdub-local-garage))", line)
         self.assertIn("does not need it yet", line)
 
     def test_a_service_that_was_never_made(self):
@@ -272,7 +272,7 @@ class WatchTests(unittest.TestCase):
             self.watch - Watch the services.
             self.assertIn
         """
-        self.assertEqual(self.watch(["jdub-a-nothing"]), ["jdub-a-nothing"])
+        self.assertEqual(self.watch(["jdub-local-nothing"]), ["jdub-local-nothing"])
         self.assertIn("(no log)", self.lines[0])
 
 

@@ -1,4 +1,4 @@
-"""The air-gap check: only the builder uses the network, and every image in the lock has a tag that does not move."""
+"""The air-gap check: only the builders use the network (the seed, and the tools of the pipeline), and every image in the lock has a tag that does not move."""
 from __future__ import annotations
 
 import ast

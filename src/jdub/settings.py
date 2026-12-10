@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from jdub import JdubError
 
@@ -55,13 +55,14 @@ def read_env(path: Path) -> Dict[str, str]:
 class Settings:
     """The settings of one run, read through typed getters that fail loudly when a line is missing."""
 
-    def __init__(self, values: Mapping[str, str], root: Path, home: Optional[Path] = None) -> None:
+    def __init__(self, values: Mapping[str, str], root: Path, home: Optional[Path] = None, explicit: Iterable[str] = ()) -> None:
         """Keep the values and the folders they are relative to.
 
         Inputs:
             values: the settings.
             root: the JDUB folder.
             home: the person's home folder (default: the real one).
+            explicit: the names a person set for this run, with an environment variable or a flag: no file of the configuration changes them.
         Returns:
             Nothing.
         Calls:
@@ -70,6 +71,42 @@ class Settings:
         self.values = dict(values)
         self.root = root
         self.home = home or Path.home()
+        self.explicit: FrozenSet[str] = frozenset(explicit)
+
+    def pin(self, key: str, value: str) -> None:
+        """Set a setting for this run from a flag, so that no file of the configuration changes it.
+
+        Inputs:
+            key: the name.
+            value: the text.
+        Returns:
+            Nothing.
+        Calls:
+            None.
+        """
+        self.values[key] = value
+        self.explicit = self.explicit | {key}
+
+    def overlay(self, lines: Mapping[str, str]) -> "Settings":
+        """Make the settings of one cluster: lines of its configuration on top of these settings.
+
+        A name that a person set for this run, with an environment variable or a flag, is left as it is.
+
+        Inputs:
+            lines: names of vars/jdub.env and the text each one is given.
+        Returns:
+            A new Settings, or this one when nothing changes; this one is never changed. A name that vars/jdub.env does not hold is an error.
+        Calls:
+            SettingError - A setting is missing or does not have the form it needs.
+            Settings - The settings of one run, read through typed getters that fail loudly when a line is missing.
+        """
+        values = dict(self.values)
+        for key, text in lines.items():
+            if key not in values:
+                raise SettingError(f"the setting {key} is not in vars/{FILE}; add the line (the file lists every setting JDUB reads)")
+            if key not in self.explicit:
+                values[key] = text
+        return self if values == self.values else Settings(values, self.root, self.home, self.explicit)
 
     def get(self, key: str) -> str:
         """Give one setting as text.
@@ -186,7 +223,7 @@ def load(root: Optional[Path] = None, env: Optional[Mapping[str, str]] = None, h
     if not values:
         raise SettingError(f"vars/{FILE} was not found or is empty in {folder}")
     source = os.environ if env is None else env
-    for key in list(values):
-        if key in source:
-            values[key] = str(source[key])
-    return Settings(values, folder, home)
+    given = [key for key in values if key in source]
+    for key in given:
+        values[key] = str(source[key])
+    return Settings(values, folder, home, given)

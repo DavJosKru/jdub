@@ -6,10 +6,10 @@ from tests import support
 from jdub import JdubError, lifecycle, measure, status
 from jdub.runtime_fake import FakeRuntime
 
-TEXT_ABSENT = """cluster jdub-a: A1, one node (logical)
+TEXT_ABSENT = """cluster jdub-local: standard, one node (logical)
 state: absent
 runtime: fake 0.0
-nodes: jdub-a-node-1 missing
+nodes: jdub-local-node-1 missing
 kubeconfig: none (jdub kubectl works without it)
 seed: complete
 jdub 0.1.0 (milestone M1)"""
@@ -50,7 +50,7 @@ class Base(unittest.TestCase):
         self.lab = support.Lab()
         self.addCleanup(self.lab.close)
 
-    def make(self, wanted="A1", **runtime):
+    def make(self, wanted="standard", **runtime):
         """Make the runtime and the context.
 
         Inputs:
@@ -84,8 +84,34 @@ class StatusTests(Base):
         """
         self.make()
         data = status.collect(self.ctx)
-        self.assertEqual((data["state"], data["nodes"], data["services"], data["serving"], data["ready"]), ("absent", {"jdub-a-node-1": "missing"}, {}, False, 0))
+        self.assertEqual((data["state"], data["nodes"], data["services"], data["serving"], data["ready"]), ("absent", {"jdub-local-node-1": "missing"}, {}, False, 0))
         self.assertEqual(status.render(data), TEXT_ABSENT)
+
+    def test_absent_names_the_other_clusters_that_are_here(self):
+        """Absent lists the other clusters that are here.
+
+        When the cluster asked for is not there but others are, status lists them, so that a person knows what to name.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.make
+            self.lab.context - Bring a context together, with a clock that does not wait and a list that keeps the lines shown.
+            lifecycle.up
+            status.collect
+            self.assertEqual
+            self.assertIn
+            status.render
+        """
+        self.make()
+        other, _, _ = self.lab.context(self.rt, "standard", "test")
+        lifecycle.up(other)
+        data = status.collect(self.ctx)
+        self.assertEqual((data["state"], data["others"]), ("absent", ["test"]))
+        self.assertIn("clusters here: test (add --name NAME to pick one)", status.render(data))
+        self.assertEqual(status.collect(other)["others"], [])
 
     def test_running(self):
         """After up everything is there, and the JSON has the keys a program can rely on.
@@ -110,11 +136,11 @@ class StatusTests(Base):
         data = status.collect(self.ctx)
         self.assertEqual((data["state"], data["ready"], data["serving"]), ("running", 1, True))
         self.assertEqual(data["services"], {"registry": "running", "object-store": "running", "dns": "running"})
-        self.assertEqual(data["nodes"], {"jdub-a-node-1": "Ready"})
+        self.assertEqual(data["nodes"], {"jdub-local-node-1": "Ready"})
         self.assertEqual(data["kubeconfig"], str(self.ctx.kubeconfig_path()))
         self.assertEqual((data["logical"], data["substrate"], data["version"], data["milestone"], data["problem"]), (True, "container", "0.1.0", "M1", ""))
-        self.assertEqual(sorted(json.loads(status.to_json(data))), sorted(["cluster", "profile", "variant", "shape", "logical", "substrate", "runtime", "state", "ready",
-                                                                           "serving", "nodes", "services", "kubeconfig", "seed", "version", "milestone", "problem"]))
+        self.assertEqual(sorted(json.loads(status.to_json(data))), sorted(["cluster", "profile", "shape", "logical", "substrate", "runtime", "state", "ready",
+                                                                           "serving", "nodes", "services", "kubeconfig", "seed", "version", "milestone", "problem", "others"]))
         self.assertIn("state: running (1 node(s) ready, API answering)", status.render(data))
         self.assertIn("ops host: registry running, object-store running, dns running", status.render(data))
 
@@ -138,7 +164,7 @@ class StatusTests(Base):
         lifecycle.up(self.ctx)
         lifecycle.down(self.ctx)
         data = status.collect(self.ctx)
-        self.assertEqual((data["state"], data["nodes"], data["serving"]), ("stopped", {"jdub-a-node-1": "stopped"}, False))
+        self.assertEqual((data["state"], data["nodes"], data["serving"]), ("stopped", {"jdub-local-node-1": "stopped"}, False))
         self.assertIn("state: stopped\n", status.render(data))
 
     def test_degraded_when_a_node_is_down(self):
@@ -157,12 +183,12 @@ class StatusTests(Base):
             self.assertIn
             status.render
         """
-        self.make("A3")
+        self.make("local-dev")
         lifecycle.up(self.ctx)
-        self.ctx.nodes.stop("jdub-a", ["jdub-a-node-3"])
+        self.ctx.nodes.stop("jdub-local", ["jdub-local-node-3"])
         data = status.collect(self.ctx)
         self.assertEqual((data["state"], data["ready"], data["serving"]), ("degraded", 2, True))
-        self.assertEqual(data["nodes"], {"jdub-a-node-1": "Ready", "jdub-a-node-2": "Ready", "jdub-a-node-3": "stopped"})
+        self.assertEqual(data["nodes"], {"jdub-local-node-1": "Ready", "jdub-local-node-2": "Ready", "jdub-local-node-3": "stopped"})
         self.assertIn("state: degraded (2 node(s) ready, API answering)", status.render(data))
 
     def test_degraded_without_a_quorum(self):
@@ -181,9 +207,9 @@ class StatusTests(Base):
             self.assertIn
             status.render
         """
-        self.make("A3")
+        self.make("local-dev")
         lifecycle.up(self.ctx)
-        self.ctx.nodes.stop("jdub-a", ["jdub-a-node-2", "jdub-a-node-3"])
+        self.ctx.nodes.stop("jdub-local", ["jdub-local-node-2", "jdub-local-node-3"])
         data = status.collect(self.ctx)
         self.assertEqual((data["state"], data["serving"], data["ready"]), ("degraded", False, 0))
         self.assertIn("(0 node(s) ready, API not answering)", status.render(data))
@@ -221,7 +247,7 @@ class StatusTests(Base):
             Nothing.
         Calls:
             self.make
-            self.rt.fail.add
+            self.rt.fail.add - Add a file to the plan.
             status.collect
             self.assertEqual
             self.assertIn
@@ -277,7 +303,7 @@ class MeasureTests(Base):
         lifecycle.up(self.ctx)
         data = measure.collect(self.ctx)
         self.assertEqual([(r["name"], r["role"], r["mib"]) for r in data["rows"]],
-                         [("jdub-a-node-1", "server", 520.0), ("jdub-a-registry", "registry", 14.0), ("jdub-a-garage", "object-store", 38.0), ("jdub-a-dns", "dns", 12.0)])
+                         [("jdub-local-node-1", "server", 520.0), ("jdub-local-registry", "registry", 14.0), ("jdub-local-garage", "object-store", 38.0), ("jdub-local-dns", "dns", 12.0)])
         self.assertEqual((data["total_mib"], data["budget_mib"], data["left_mib"], data["within"], data["settled"]), (584.0, 6144, 5560.0, True, False))
         text = measure.render(data)
         self.assertIn("(right now; 'jdub measure --settle' waits for idle)", text)
@@ -298,7 +324,7 @@ class MeasureTests(Base):
             self.assertEqual
             measure.collect
         """
-        self.make("A3")
+        self.make("local-dev")
         lifecycle.up(self.ctx)
         self.assertEqual([r["role"] for r in measure.collect(self.ctx)["rows"]], ["server"] * 3 + ["registry", "object-store", "dns"])
 

@@ -1,0 +1,460 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JDUB fleet",
+  "description": "fleet.yaml: what the clusters are and what runs in them. Who may talk to whom is segments.yaml. This schema holds the shape; the module names and each module's settings are checked against iac/shipped/catalogue/catalogue.yaml, and the rules between the sections (needs met, flows, pools, the edge, rotation) by `jdub fleet check`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "fleet",
+    "dns",
+    "nodes",
+    "rotation",
+    "crypto",
+    "profiles",
+    "clusters",
+    "modules"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "fleet"
+    },
+    "fleet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "domain",
+        "secrets",
+        "level",
+        "airgap"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/label"
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+        },
+        "secrets": {
+          "enum": [
+            "sops-age"
+          ]
+        },
+        "level": {
+          "enum": [
+            "il2",
+            "il4",
+            "il5",
+            "il6"
+          ]
+        },
+        "airgap": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer-on",
+        "ttl",
+        "upstream"
+      ],
+      "properties": {
+        "answer-on": {
+          "description": "The kinds of machine that answer for each cluster's zone: the ops host, the control-plane nodes, or both. Every one is a name server, so the more there are, the more machines the names outlive.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "ops",
+              "control-plane"
+            ]
+          }
+        },
+        "ttl": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "upstream": {
+          "description": "none, or the addresses of resolvers you run.",
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image",
+        "fips",
+        "selinux"
+      ],
+      "properties": {
+        "image": {
+          "enum": [
+            "bootc"
+          ]
+        },
+        "fips": {
+          "type": "boolean"
+        },
+        "selinux": {
+          "enum": [
+            "enforcing"
+          ]
+        }
+      }
+    },
+    "rotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes-days",
+        "pod-certs-hours",
+        "service-certs-days",
+        "secrets-days",
+        "keys-days"
+      ],
+      "properties": {
+        "nodes-days": {
+          "$ref": "#/definitions/days"
+        },
+        "pod-certs-hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8760
+        },
+        "service-certs-days": {
+          "$ref": "#/definitions/days"
+        },
+        "secrets-days": {
+          "$ref": "#/definitions/days"
+        },
+        "keys-days": {
+          "$ref": "#/definitions/days"
+        }
+      }
+    },
+    "crypto": {
+      "description": "Post-quantum protection of the channels between machines and of the secrets (decision 30). hybrid: where a tool has one, a post-quantum key exchange is offered beside the classical one. classical: the classical key exchange alone, with nothing set up against a future quantum computer, which a site needs when it has not got the approval that its rules ask for before using post-quantum technology.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "quantum"
+      ],
+      "properties": {
+        "quantum": {
+          "enum": [
+            "hybrid",
+            "classical"
+          ]
+        }
+      }
+    },
+    "profiles": {
+      "description": "One entry for each kind of cluster in use; the kinds are in iac/shipped/catalogue/rules.yaml.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "distribution"
+        ],
+        "properties": {
+          "distribution": {
+            "enum": [
+              "rke2",
+              "k3s"
+            ]
+          }
+        }
+      }
+    },
+    "clusters": {
+      "description": "Each cluster is its own segment, with the same name in segments.yaml. substrate is one of the names in iac/shipped/catalogue/rules.yaml.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "profile",
+          "substrate"
+        ],
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "substrate": {
+            "type": "string"
+          },
+          "byo": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/module"
+      }
+    },
+    "pools": {
+      "description": "Node groups: cluster, then pool.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/definitions/pool"
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/edge"
+      }
+    },
+    "gateways": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/gateway"
+      }
+    },
+    "expose": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/expose"
+      }
+    },
+    "overlays": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/overlay"
+      }
+    }
+  },
+  "definitions": {
+    "label": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "state": {
+      "enum": [
+        "enabled",
+        "paused",
+        "disabled"
+      ]
+    },
+    "days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3650
+    },
+    "module": {
+      "description": "One program: the state it takes in every cluster of the kinds it is made for, its settings, and the clusters that differ. A cluster's entry is a state, or {state, settings}. The names and the settings are checked against iac/shipped/catalogue/catalogue.yaml.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ],
+      "properties": {
+        "default": {
+          "$ref": "#/definitions/state"
+        },
+        "settings": {
+          "type": "object"
+        },
+        "clusters": {
+          "type": "object"
+        }
+      }
+    },
+    "pool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "size"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "control-plane",
+            "worker",
+            "storage",
+            "gpu"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "autoscale": {
+          "type": "boolean"
+        },
+        "machine": {
+          "type": "string"
+        }
+      }
+    },
+    "edge": {
+      "description": "Where a cluster's front-door address comes from: dns (a name that lists the Ready workers), metallb (a floating address, where the network allows one) or byo (the customer's own).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "dns",
+            "metallb",
+            "byo"
+          ]
+        },
+        "reach": {
+          "enum": [
+            "private",
+            "public"
+          ]
+        },
+        "pool": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "listeners"
+      ],
+      "properties": {
+        "listeners": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "port",
+              "protocol"
+            ],
+            "properties": {
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "protocol": {
+                "enum": [
+                  "HTTP",
+                  "HTTPS",
+                  "TLS",
+                  "TCP"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "expose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cluster",
+        "name",
+        "host",
+        "to",
+        "via",
+        "who"
+      ],
+      "properties": {
+        "cluster": {
+          "$ref": "#/definitions/label"
+        },
+        "name": {
+          "$ref": "#/definitions/label"
+        },
+        "host": {
+          "$ref": "#/definitions/label"
+        },
+        "to": {
+          "type": "string"
+        },
+        "via": {
+          "$ref": "#/definitions/label"
+        },
+        "who": {
+          "enum": [
+            "everyone",
+            "maintainers",
+            "tenants"
+          ]
+        }
+      }
+    },
+    "overlay": {
+      "description": "The listed escape hatch: a named patch with a reason, for what the file cannot say.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "target",
+        "reason"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/label"
+        },
+        "target": {
+          "type": "string"
+        },
+        "cluster": {
+          "$ref": "#/definitions/label"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "patch": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

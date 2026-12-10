@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Mapping
 
 from jdub import yamlish
 from jdub.settings import Settings
@@ -77,6 +77,31 @@ def write(cfg: Settings) -> Path:
     return path
 
 
+def own(entries: Mapping[str, Mapping[str, object]], mine: Mapping[str, str]) -> List[str]:
+    """Check the jobs that only JDUB runs, which pipelines/definition.yaml lists under own.
+
+    Inputs:
+        entries: the own section: for each job its stage, its mode, when it runs, the files it leaves and why it is JDUB's.
+        mine: the jobs of the shared pipeline, with their stages.
+    Returns:
+        The problems: a name the shared pipeline has too (its job is the shared one); a stage the shared pipeline does not have; a mode that is not off, report or gate;
+        a when that is not image; no artifacts; no reason.
+    Calls:
+        None.
+    """
+    problems = []
+    for name, entry in entries.items():
+        entry = entry or {}
+        if name in mine:
+            problems.append(f"pipelines/definition.yaml: the own job {name} is also a job of the shared pipeline: list it under jobs, not under own")
+        if entry.get("stage") not in set(mine.values()):
+            problems.append(f"pipelines/definition.yaml: the own job {name} is in stage {entry.get('stage')}, and the shared pipeline has no such stage")
+        if entry.get("mode") not in ("off", "report", "gate") or entry.get("when", "") not in ("", "image"):
+            problems.append(f"pipelines/definition.yaml: the own job {name} has the mode {entry.get('mode')} and runs when {entry.get('when', '')!r}: a mode is off, report or gate, and when is image or nothing")
+        problems += [f"pipelines/definition.yaml: the own job {name} gives no {key}" for key in ("artifacts", "reason") if not entry.get(key)]
+    return problems
+
+
 def check(cfg: Settings) -> List[str]:
     """Compare the shared files with the pin file, and the shared jobs with JDUB's definition.
 
@@ -84,12 +109,13 @@ def check(cfg: Settings) -> List[str]:
         cfg: the settings.
     Returns:
         The problems: a file that changed, was added or is gone since the pin; a job the definition does not list or lists without a reason when it is off;
-        a job the shared pipeline does not have; a job whose stage differs.
+        a job the shared pipeline does not have; a job whose stage differs. When the shared file of the jobs cannot be read the jobs are not compared, and that is a problem.
     Calls:
         shared - Name the folder that holds the shared pipeline.
         digests - Hash every file of the shared pipeline except the pin file.
         yamlish.load_file - Read a YAML file.
         jobs - List the jobs of the shared pipeline.
+        own - Check the jobs that only JDUB runs, which pipelines/definition.yaml lists under own.
     """
     problems = []
     try:
@@ -102,10 +128,14 @@ def check(cfg: Settings) -> List[str]:
     problems += [f"pipelines/shared/{name} is not pinned" for name in now if name not in pinned]
     problems += [f"pipelines/shared/{name} is pinned and gone" for name in pinned if name not in now]
     try:
-        listed = yamlish.load_file(str(cfg.root / "pipelines" / "definition.yaml"))["jobs"]
+        written = yamlish.load_file(str(cfg.root / "pipelines" / "definition.yaml"))
+        listed = written["jobs"]
     except (OSError, KeyError, yamlish.YamlError) as bad:
         return problems + [f"pipelines/definition.yaml cannot be read: {bad}"]
-    mine = jobs(cfg)
+    try:
+        mine = jobs(cfg)
+    except OSError as bad:
+        return problems + [f"pipelines/shared/pipeline.env cannot be read, so its jobs cannot be compared with pipelines/definition.yaml: {bad}"]
     problems += [f"pipelines/definition.yaml does not list the shared job {name}: take it, or say why not" for name in mine if name not in listed]
     problems += [f"pipelines/definition.yaml lists the job {name}, which the shared pipeline does not have" for name in listed if name not in mine]
     for name, entry in listed.items():
@@ -113,4 +143,4 @@ def check(cfg: Settings) -> List[str]:
             problems.append(f"pipelines/definition.yaml: the job {name} is in stage {entry.get('stage')}, and the shared pipeline has it in {mine[name]}")
         if entry.get("use") is False and not entry.get("reason"):
             problems.append(f"pipelines/definition.yaml: the job {name} is off and gives no reason")
-    return problems
+    return problems + own(written.get("own") or {}, mine)

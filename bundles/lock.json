@@ -4,22 +4,22 @@
     "k3s": {
       "repo": "docker.io/rancher/k3s",
       "tag": "v1.37.2-k3s1",
-      "digest": ""
+      "digest": "sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332"
     },
     "registry": {
       "repo": "docker.io/library/registry",
       "tag": "3.1.2",
-      "digest": ""
+      "digest": "sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
     },
     "garage": {
       "repo": "docker.io/dxflrs/garage",
       "tag": "v2.5.0",
-      "digest": ""
+      "digest": "sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5"
     },
     "coredns": {
       "repo": "docker.io/coredns/coredns",
       "tag": "1.15.0",
-      "digest": ""
+      "digest": "sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26"
     }
   },
   "files": {
@@ -28,7 +28,7 @@
       "url": "https://github.com/k3s-io/k3s/releases/download/{release}/k3s-airgap-images-{arch}.tar.zst",
       "sums_url": "https://github.com/k3s-io/k3s/releases/download/{release}/sha256sum-{arch}.txt",
       "sha256": {
-        "amd64": "",
+        "amd64": "35a5af1e69b57b8b627a4f6b1c29ea104209b661067b8c97fd40dc3f860bfcd2",
         "arm64": ""
       }
     }

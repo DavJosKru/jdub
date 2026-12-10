@@ -1,0 +1,16 @@
+# What every cluster gets before a profile or a file of yours changes it. JDUB replaces this file when it updates, so change things in iac/config, which an
+# update never touches. `jdub config show NAME` says which file each value of a cluster comes from.
+# A line that is not here comes from vars/jdub.env (the port of the API, the k3s parts that stay off, the network): the same names can be set in your own files.
+schemaVersion: 1
+kind: config
+description: What every cluster that JDUB makes on one computer starts from.
+cluster:
+  nodes: 1                      # how many control-plane nodes: 1, 3 or 5
+  domain: jdub.localhost        # the cluster's own domain; its DNS answers every name under it
+  distribution: k3s             # what turns the nodes into a cluster
+  substrate: container          # what a node is made of: a container
+  nodeMemoryMb: 0               # a memory limit for each node in MB; 0 means none (k3s needs about 500 MB)
+programs:                       # the programs that run on this computer beside the cluster, on the ops host
+  ops-registry: {enabled: true}     # the image registry
+  ops-garage: {enabled: true}       # the object store, where backups go
+  ops-dns: {enabled: true}          # the DNS that answers every name under the domain

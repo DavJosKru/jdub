@@ -1,0 +1,84 @@
+# The programs a cluster can run, one line each: what it provides, what it needs, and which of its settings fleet.yaml may change.
+# This is a proposal for what each program provides and needs; it was not read from the programs themselves. docs/dev/FLEET.md says what is and is not checked.
+#
+# scope     the kinds of cluster the program is made for (default: all five; `environments` is dev, staging and prod). `default: enabled` in fleet.yaml means
+#           every cluster of those kinds and no other.
+# default   enabled or disabled, for a program that fleet.yaml does not name.
+# provides  capabilities the program gives the cluster; requires: capabilities that must exist or the program cannot run; uses: capabilities it can do without.
+# provides-when   a capability that exists only while a setting has one of the listed values.
+# settings  the settings fleet.yaml may give, each as a piece of schema or the name of one of the shapes below.
+# derived   switched by something else (a floating address is switched by `edge`), so fleet.yaml cannot list it.
+# offline   untried: the program's own pages do not say whether it runs with no internet.
+schemaVersion: 1
+
+shapes:
+  bool: {type: boolean}
+  days: {type: integer, minimum: 1, maximum: 3650}
+  replicas: {type: integer, minimum: 1, maximum: 5}
+  secret: {type: object, required: [ref], additionalProperties: false, properties: {ref: {type: string, pattern: '^[a-z][a-z0-9-]{1,62}$'}}}
+
+modules:
+  # the core
+  istio:               {provides: [gateway, mesh], requires: [gateway-api, certificate-issuer], provides-when: {mesh: {setting: mesh, in: [ambient, sidecar]}}, settings: {mesh: {enum: [none, ambient, sidecar]}}}
+  gateway-api:         {provides: [gateway-api]}
+  step-ca:             {provides: [private-ca]}
+  cert-manager:        {provides: [certificate-issuer], requires: [private-ca]}
+  trust-manager:       {requires: [certificate-issuer]}
+  kyverno:             {provides: [policy-engine]}
+  kyverno-policies:    {requires: [policy-engine]}
+  kyverno-reporter:    {requires: [policy-engine], uses: [metrics-store]}
+  neuvector:           {uses: [siem, metrics-store], offline: untried, settings: {mode: {enum: [discover, monitor, protect]}, scanner: bool, admission: bool, networkRules: bool, controllers: replicas}}
+  prometheus:          {provides: [metrics-store], requires: [storage-class], settings: {retentionDays: days}}
+  alertmanager:        {requires: [metrics-store]}
+  alloy:               {requires: [log-store]}
+  loki:                {provides: [log-store], requires: [storage-class], uses: [object-store], settings: {retentionDays: days}}
+  grafana:             {uses: [metrics-store, log-store, trace-store, identity-provider]}
+  tempo:               {provides: [trace-store], requires: [storage-class]}
+  kiali:               {requires: [mesh], uses: [metrics-store, trace-store, identity-provider], settings: {viewOnly: bool}}
+  vpa:                 {requires: [pod-metrics-api], settings: {updateMode: {enum: [recommend, initial, recreate, auto]}}}    # recommend is the autoscaler's own "Off"
+  metrics-server:      {provides: [pod-metrics-api]}
+  # the add-ons
+  thanos:              {requires: [metrics-store, object-store]}
+  external-secrets:    {requires: [secret-store]}
+  openbao:             {provides: [secret-store], requires: [storage-class], settings: {replicas: replicas}}
+  velero:              {requires: [backup-target], settings: {schedule: {type: string, maxLength: 64}}}
+  headlamp:            {uses: [identity-provider]}
+  garage:              {provides: [object-store], requires: [storage-class]}
+  keda:                {uses: [metrics-store]}
+  cluster-autoscaler:  {requires: [node-scaler]}
+  authservice:         {requires: [mesh, identity-provider]}
+  opencost:            {requires: [metrics-store], offline: untried}
+  metallb:             {default: disabled, provides: [edge-address], derived: true}
+  # data
+  longhorn:            {provides: [storage-class]}
+  cloudnative-pg:      {provides: [postgres], requires: [storage-class]}
+  pgaudit:             {requires: [postgres], settings: {log: {type: array, uniqueItems: true, minItems: 1, items: {enum: [read, write, function, role, ddl, misc, all]}}}}
+  valkey:              {provides: [cache]}
+  couchdb:             {provides: [sync-db], requires: [storage-class]}
+  # on every ops host
+  ops-registry:        {provides: [registry]}
+  ops-garage:          {provides: [backup-target]}
+  ops-dns:             {provides: [dns]}
+  couchdb-ledger:      {}
+  node-group-provider: {provides: [node-scaler]}
+  # security events, the front door's firewall, the flows between segments, replacing nodes
+  wazuh-agent:         {requires: [siem]}
+  coraza-waf:          {requires: [gateway], uses: [siem], settings: {mode: {enum: [detect, block]}, paranoia: {type: integer, minimum: 1, maximum: 4}}}
+  netflow:             {requires: [siem], provides: [flow-records]}
+  node-repave:         {requires: [node-scaler], provides: [node-rotation]}
+  # made for one kind of cluster only
+  keycloak:            {scope: [management], provides: [identity-provider], requires: [postgres, gateway], settings: {x509: {enum: [none, optional, required]}, revocation: {enum: [crl, ocsp]}, truststore: secret}}
+  gitea:               {scope: [management], requires: [postgres, gateway], uses: [cache, identity-provider]}
+  wazuh-server:        {scope: [management], provides: [siem], requires: [storage-class, gateway]}
+  soar:                {scope: [management], requires: [siem, storage-class, gateway], uses: [identity-provider], offline: untried, settings: {response: {enum: [notify, approve, automatic]}}}
+  gitlab:              {scope: [dsop], provides: [gitlab-api], requires: [postgres, cache, gateway], uses: [object-store, identity-provider]}
+  gitlab-runner:       {scope: [dsop], requires: [gitlab-api]}
+  harbor:              {scope: [dsop], requires: [postgres, cache, gateway], uses: [object-store, identity-provider]}
+  mattermost-operator: {scope: [dsop], provides: [mattermost-crd]}
+  mattermost:          {scope: [dsop], requires: [mattermost-crd, postgres, gateway]}
+  dependency-track:    {scope: [dsop], requires: [postgres, gateway]}
+  defectdojo:          {scope: [dsop], requires: [postgres, cache, gateway], settings: {adminUser: {type: string, pattern: '^[a-z][a-z0-9_-]{1,30}$'}, adminPassword: secret}}
+  argocd:              {scope: environments, requires: [gateway], uses: [identity-provider]}
+  chaos-mesh:          {scope: [development, staging]}
+  vcluster:            {scope: [development], default: disabled}
+  gpu:                 {default: disabled, provides: [gpu]}

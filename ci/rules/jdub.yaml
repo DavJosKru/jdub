@@ -1,0 +1,40 @@
+# Opengrep rules of this project: three patterns that Ruff's security rules (which read Python only) cannot see in the shell scripts, the settings files,
+# the workflow files and the Dockerfiles. Opengrep reads them through OPENGREP_OWN_RULES in vars/ci.env; JDUB does not use a pack of community rules yet.
+# Each rule is a regular expression on the text, so it needs no parser and reads every kind of file below.
+# A line that must stay as it is gets a comment on the line before it: `# nosemgrep: jdub.pipe-to-shell` (Opengrep honours it) and the reason why.
+rules:
+  - id: jdub.pipe-to-shell
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A download is run as it arrives (piped into a shell or an interpreter, or run from a substitution), so whatever the server sends runs unchecked.
+      Download it to a file, check its SHA-256 against the lock file (vars/tools.lock), then run the file.
+    pattern-regex: '(?:\b(?:curl|wget)\b[^\n|;&]*\|\s*(?:sudo\s+)?(?:(?:ba|da|z|k)?sh|python[0-9.]*)\b|\b(?:ba|da|z|k)?sh\s+<\(\s*(?:curl|wget)\b|\beval\s+"?\$\(\s*(?:curl|wget)\b)'
+    paths:
+      include: ["*.sh", "*.cmd", "*.env", "*.yml", "*.yaml", "Dockerfile*", "Containerfile*"]
+      exclude: ["ci/rules", "tests", "docs", "site", "ci-out", "seed-out", "examples"]
+    metadata: {category: security, impact: CRITICAL, confidence: HIGH, cwe: ["CWE-494: Download of Code Without Integrity Check"]}
+
+  - id: jdub.tls-check-off
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A program is told not to check the certificate of the server it talks to, so anyone on the way can answer in its place. Trust the
+      certificate authority that signed it instead (a file of certificates), never switch the check off.
+    pattern-regex: '(?:\bcurl\b[^\n]*\s(?:-[A-Za-z]*k[A-Za-z]*|--insecure)(?:\s|$)|--no-check-certificate|--trusted-host\b|\bsslVerify\s*=?\s*false\b|\bGIT_SSL_NO_VERIFY\b|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[''"]?0|PYTHONHTTPSVERIFY\s*=\s*0)'
+    paths:
+      include: ["*.sh", "*.cmd", "*.env", "*.yml", "*.yaml", "Dockerfile*", "Containerfile*"]
+      exclude: ["ci/rules", "tests", "docs", "site", "ci-out", "seed-out", "examples"]
+    metadata: {category: security, impact: CRITICAL, confidence: HIGH, cwe: ["CWE-295: Improper Certificate Validation"]}
+
+  - id: jdub.world-writable
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      A file or folder is made writable by every user on the computer (777, 666, or write for other or all). Give it to the one user that needs it
+      (chown) and use 0644 for a file, 0755 for a folder or program, 0600 or 0700 for what is private.
+    pattern-regex: '\bchmod\b[^\n#]*?(?:\s|=|,)(?:0?777|0?666|[ugo]*[oa][ugoa]*[+=][rwxXst]*w[rwxXst]*(?:,|\s|$))'
+    paths:
+      include: ["*.sh", "*.cmd", "*.env", "*.yml", "*.yaml", "Dockerfile*", "Containerfile*"]
+      exclude: ["ci/rules", "tests", "docs", "site", "ci-out", "seed-out", "examples"]
+    metadata: {category: security, impact: MEDIUM, confidence: MEDIUM, cwe: ["CWE-732: Incorrect Permission Assignment for Critical Resource"]}

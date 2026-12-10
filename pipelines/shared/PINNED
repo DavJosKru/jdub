@@ -1,4 +1,3 @@
 # The pipeline JDUB shares with SAM, pinned: the SHA-256 of each file of this folder. `python3 scripts/pin_pipeline.py` rewrites this file when
 # a newer pipeline is taken over from SAM on purpose, and `jdub lint pin` fails when a file differs from it.
-8b2a6b08c21c50dc55d591aadacb7747c24008d0d33c51816c29f77e9a5df2b7  ci-tools.lock
-1558c42dd5087daa6739215abebaf8618cf23d54014df8a432b3674eacb32834  pipeline.env
+6dca2e92d2febdfd3d67d9370f159f2246599ba356ba0b064c52f22378f84bbf  pipeline.env

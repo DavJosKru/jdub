@@ -537,6 +537,32 @@ class BasicsTests(unittest.TestCase):
         rt.start("b")
         self.assertEqual(rt.inspect("b")["NetworkSettings"]["Ports"]["6443/tcp"][0]["HostPort"], "6443")
 
+    def test_a_label_with_no_value_matches_any_value(self):
+        """A label with no value matches any value, as in the real filter.
+
+        An empty value means that the label has to be there, whatever it holds; a value means exactly that value.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            FakeRuntime
+            make - Create a container of a role on a network, and put files into it.
+            ContainerSpec
+            self.assertEqual
+        """
+        rt = FakeRuntime(images=["img"])
+        make(rt, "b")
+        rt.create(ContainerSpec(name="c", image="img", network="n", labels={"io.jdub.cluster": "other"}))
+        rt.create(ContainerSpec(name="d", image="img", network="n", labels={}))
+        self.assertEqual([c["Name"] for c in rt.containers({"io.jdub.cluster": ""})], ["b", "c"])
+        self.assertEqual([c["Name"] for c in rt.containers({"io.jdub.cluster": "k"})], ["b"])
+        self.assertEqual([c["Name"] for c in rt.containers({"io.jdub.cluster": "", "io.jdub.role": "server"})], ["b"])
+        rt.volume_create("v1", {"io.jdub.cluster": "k"})
+        rt.volume_create("v2", {})
+        self.assertEqual((rt.volumes({"io.jdub.cluster": ""}), rt.volumes({"io.jdub.cluster": "x"})), (["v1"], []))
+
     def test_stats_only_for_running_containers(self):
         """A stopped container uses no memory.
 

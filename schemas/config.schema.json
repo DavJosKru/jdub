@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JDUB configuration layer",
+  "description": "One layer of the configuration of a cluster. The layers (iac/shipped/defaults and iac/config) are merged in a fixed order, and every line of every layer is optional: a layer says only what it changes. docs/CONFIG.md says what each line does and which file wins.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "kind"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "config"
+    },
+    "description": {
+      "type": "string",
+      "description": "a note for the people who read the file; it is not merged"
+    },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the shape of the cluster",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,30}$",
+          "description": "which profile: standard or local-dev, or the name of a file in iac/config/profiles"
+        },
+        "label": {
+          "type": "string",
+          "description": "how the profile is described in a line"
+        },
+        "nodes": {
+          "enum": [
+            1,
+            3,
+            5
+          ],
+          "description": "control-plane nodes; etcd needs an odd number to keep a majority"
+        },
+        "domain": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+          "description": "the cluster's own domain"
+        },
+        "distribution": {
+          "enum": [
+            "k3s"
+          ],
+          "description": "RKE2 on real machines comes with milestone M7"
+        },
+        "substrate": {
+          "enum": [
+            "container"
+          ],
+          "description": "ssh machines and a cloud account come with milestone M7"
+        },
+        "disable": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "the parts of k3s that stay off (default: JDUB_K3S_DISABLE)"
+        },
+        "extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "more words for 'k3s server' (default: JDUB_K3S_ARGS)"
+        },
+        "apiPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "the port of the first node's API on this computer; the next nodes use the next ports (default: JDUB_API_PORT)"
+        },
+        "nodeMemoryMb": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "a memory limit for each node in MB; 0 means none"
+        },
+        "cgroupns": {
+          "enum": [
+            "",
+            "host",
+            "private"
+          ],
+          "description": "the cgroup namespace of the node containers (default: JDUB_NODE_CGROUPNS)"
+        },
+        "upWaitSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "how long 'jdub up' waits for the nodes to be Ready (default: JDUB_UP_WAIT)"
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the cluster's network",
+      "properties": {
+        "isolated": {
+          "type": "boolean",
+          "description": "true puts the cluster on a network with no way out (default: JDUB_NETWORK_INTERNAL)"
+        },
+        "subnet": {
+          "type": "string",
+          "pattern": "^([0-9]{1,3}[.]){3}[0-9]{1,3}/[0-9]{1,2}$|^$",
+          "description": "an address range such as 172.28.0.0/24; empty lets the runtime choose (default: JDUB_NETWORK_SUBNET)"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "which program does a job: 'object-store: garage' turns garage on and turns off any other program that gives an object store",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{1,62}$"
+      }
+    },
+    "programs": {
+      "type": "object",
+      "description": "one entry for each program a layer changes: whether it runs, and its own settings",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "settings": {
+            "type": "object",
+            "description": "the program's own settings; they are merged with the settings of the layers below, a key at a time"
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "a line of vars/jdub.env for this cluster only, by its name (JDUB_UP_WAIT: 600)",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
+    }
+  }
+}

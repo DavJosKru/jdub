@@ -36,7 +36,7 @@ class ReadTests(unittest.TestCase):
             self.assertEqual
         """
         cfg = settings.load(self.lab.root, env={}, home=self.lab.path)
-        self.assertEqual(cfg.get("JDUB_PROFILE"), "A")
+        self.assertEqual(cfg.get("JDUB_PROFILE"), "standard")
         self.assertEqual(cfg.get("JDUB_ARCH"), "")
         self.assertEqual(cfg.words("JDUB_K3S_DISABLE"), ["traefik", "servicelb", "metrics-server"])
 

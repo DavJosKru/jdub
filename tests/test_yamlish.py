@@ -106,7 +106,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(yamlish.loads("n: -5\nf: -1.5e3\ns: -x\n"), {"n": -5, "f": -1500.0, "s": "-x"})
 
     def test_real_files(self):
-        """The profile and the pipeline definition of this repository read.
+        """A shipped profile and the pipeline definition of this repository read.
 
         Inputs:
             None.
@@ -117,9 +117,9 @@ class ReadTests(unittest.TestCase):
             self.assertEqual
             self.assertGreater
         """
-        got = yamlish.load_file(str(support.REPO / "live" / "A" / "profile.yaml"))
-        self.assertEqual(got["variants"]["A3"]["nodes"], 3)
-        self.assertGreater(len(yamlish.load_file(str(support.REPO / "pipelines" / "definition.yaml"))["jobs"]), 40)
+        got = yamlish.load_file(str(support.REPO / "iac" / "shipped" / "defaults" / "profiles" / "local-dev.yaml"))
+        self.assertEqual(got["cluster"]["nodes"], 3)
+        self.assertGreater(len(yamlish.load_file(str(support.REPO / "pipelines" / "definition.yaml"))["jobs"]), 30)
 
 
 class RefusalTests(unittest.TestCase):

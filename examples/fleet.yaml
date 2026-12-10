@@ -1,0 +1,162 @@
+# fleet.yaml: what the clusters are and what runs in them. This is the sample that `jdub fleet check` reads when it is given no folder (JDUB_FLEET_DIR).
+# Who may talk to whom is in segments.yaml, a second file with a stricter approval. A file stays under 500 lines; the checker refuses more.
+# A module is enabled, paused or disabled. A real yes or no is true or false. A secret is only {ref: name}.
+# Nothing here names a cloud service: the provider supplies machines and ONE network, and everything else is JDUB's own.
+# It works with no internet at all (`airgap: true`): everything arrives as a signed bundle.
+# A hostname or an address is typed only under `fleet`, `dns`, `edge` and `byo`.
+schemaVersion: 1
+kind: fleet
+
+fleet:
+  name: acme
+  domain: example.test            # every hostname is built as <host>.<cluster>.<domain> and answered by JDUB's own DNS
+  secrets: sops-age               # the secrets live in Git, sealed with age; this file holds references only
+  level: il5                      # il2, il4, il5 or il6: the DoD impact level the fleet is built for. It decides what the edge may do
+  airgap: true                    # true: no machine reaches the internet, and nothing here needs it (decision 20)
+
+dns:                              # CoreDNS on each name server answers for the cluster's zone and for the zones of the clusters it may start a flow to
+  answer-on: [ops, control-plane] # the machines that are name servers: the ops host and each control-plane node, so an ops host and three nodes make four, and the names go only when all four do
+  ttl: 10                         # seconds a client may keep the list of Ready workers
+  upstream: none                  # none, or the addresses of your own resolvers for names outside the zones
+
+nodes:                            # what every machine is made from
+  image: bootc                    # one signed, read-only image for every machine, built by the pipeline: /usr cannot be changed on a running node
+  fips: true                      # the operating system in FIPS mode: the tunnels between ops hosts need it
+  selinux: enforcing
+
+rotation:                         # how long anything lives before it is replaced
+  nodes-days: 14                  # the DoD multi-cluster design's Table 10: at least every 14 days
+  pod-certs-hours: 24             # the certificates that give each pod its identity, from our own authority
+  service-certs-days: 60          # certificates on the gateways and the services
+  secrets-days: 30                # OpenBao leases database and API credentials for at most this long
+  keys-days: 365                  # signing and encryption keys: NIST SP 800-57 says under 2 years
+
+crypto:                           # protection against a future quantum computer, for SAM and JDUB alike (decision 30)
+  quantum: hybrid                 # hybrid: a post-quantum key exchange beside the classical one wherever a tool has it. classical: the classical one alone. A site without the approval its rules ask for writes classical
+
+profiles:                         # the kind of cluster
+  management:  {distribution: rke2}
+  dsop:        {distribution: rke2}
+  development: {distribution: rke2}
+  staging:     {distribution: rke2}
+  production:  {distribution: rke2}
+
+clusters:                         # each is its own network segment, with the same name in segments.yaml, and has its own ops host
+  mgmt:    {profile: management,  substrate: ec2}
+  dsop:    {profile: dsop,        substrate: ec2}
+  dev:     {profile: development, substrate: ec2, byo: {storage-class: local-path}}
+  staging: {profile: staging,     substrate: ec2}
+  prod:    {profile: production,  substrate: ec2}
+
+modules:                          # default applies in every cluster of a kind the program is made for; a cluster can override it; settings follow the program's own schema
+  # the core
+  istio:               {default: enabled, settings: {mesh: ambient}}
+  gateway-api:         {default: enabled}
+  cert-manager:        {default: enabled}
+  step-ca:             {default: enabled}
+  trust-manager:       {default: enabled}
+  kyverno:             {default: enabled}
+  kyverno-policies:    {default: enabled}
+  kyverno-reporter:    {default: enabled}
+  neuvector:           {default: enabled, settings: {mode: monitor, scanner: false, admission: false, networkRules: false, controllers: 3}, clusters: {dev: {settings: {controllers: 1}}, dsop: {settings: {scanner: true}}}}   # the scanner is on in the DSOP only: the second image scanner of the DoD design's Table 7
+  prometheus:          {default: enabled, settings: {retentionDays: 15}}
+  alertmanager:        {default: enabled}
+  alloy:               {default: enabled}
+  loki:                {default: enabled, settings: {retentionDays: 30}, clusters: {prod: {settings: {retentionDays: 365}}}}
+  grafana:             {default: enabled}
+  tempo:               {default: enabled}
+  kiali:               {default: enabled, settings: {viewOnly: true}}
+  vpa:                 {default: enabled, settings: {updateMode: recommend}}   # recommend only, until you let it act
+  metrics-server:      {default: enabled}
+  # the add-ons (MetalLB is not listed: `edge` below turns it on in a cluster whose source is metallb)
+  thanos:              {default: enabled}
+  external-secrets:    {default: enabled}
+  openbao:             {default: enabled, settings: {replicas: 3}}
+  velero:              {default: enabled}
+  headlamp:            {default: enabled}
+  garage:              {default: enabled}
+  keda:                {default: enabled}
+  cluster-autoscaler:  {default: enabled}
+  authservice:         {default: enabled}
+  opencost:            {default: enabled}
+  # the front door's firewall, the flows between segments, the response to an event, replacing nodes
+  coraza-waf:          {default: enabled, settings: {mode: detect, paranoia: 1}}    # a web application firewall in every Istio gateway; detect first, as with NeuVector
+  netflow:             {default: enabled}    # on every ops host: who talked to whom across segments, sent to the SIEM
+  soar:                {default: enabled, settings: {response: approve}}    # management: playbooks for what Wazuh reports; a person approves anything that changes a cluster
+  node-repave:         {default: enabled}    # on every ops host: replaces each machine from the newest image, on the schedule under `rotation`
+  # data
+  longhorn:            {default: enabled, clusters: {dev: disabled}}   # dev brings its own storage class (byo, above)
+  cloudnative-pg:      {default: enabled}
+  pgaudit:             {default: enabled, settings: {log: [ddl, role, write]}}
+  valkey:              {default: enabled}    # made for each app that asks; none runs until one does
+  couchdb:             {default: enabled}    # the app bundle, the same way
+  # on every ops host
+  ops-registry:        {default: enabled}
+  ops-garage:          {default: enabled}
+  couchdb-ledger:      {default: enabled}
+  node-group-provider: {default: enabled}
+  # security events
+  wazuh-agent:         {default: enabled}
+  # made for one kind of cluster: enabled means every cluster of that kind
+  keycloak:            {default: enabled, settings: {x509: required, revocation: crl, truststore: {ref: dod-pki-bundle}}}    # management; sign in with a CAC or PIV card (the certificate authority's bundle comes in by the intake)
+  gitea:               {default: enabled}    # management
+  wazuh-server:        {default: enabled}    # management
+  gitlab:              {default: enabled}    # the DSOP
+  gitlab-runner:       {default: enabled}
+  harbor:              {default: enabled}
+  mattermost-operator: {default: enabled}
+  mattermost:          {default: enabled}
+  dependency-track:    {default: enabled}
+  defectdojo:          {default: enabled, settings: {adminUser: admin, adminPassword: {ref: defectdojo-admin}}}
+  argocd:              {default: enabled}    # dev, staging and prod
+  chaos-mesh:          {default: enabled}    # dev and staging
+  vcluster:            {default: disabled}   # optional: a person's throwaway cluster inside dev
+  gpu:                 {default: disabled}   # reserved: a gpu pool needs it
+
+pools:                            # node groups, one OpenTofu module each; only worker pools may scale, and only with the autoscaler enabled
+  mgmt:
+    control-plane: {kind: control-plane, size: 3}
+    workers:       {kind: worker, size: 3}
+  dsop:
+    control-plane: {kind: control-plane, size: 3}
+    workers:       {kind: worker, size: 4, min: 3, max: 8, autoscale: true}
+    storage:       {kind: storage, size: 3}
+  dev:
+    control-plane: {kind: control-plane, size: 1}
+    workers:       {kind: worker, size: 2, min: 1, max: 6, autoscale: true}
+  staging:
+    control-plane: {kind: control-plane, size: 3}
+    workers:       {kind: worker, size: 3, min: 2, max: 6, autoscale: true}
+    storage:       {kind: storage, size: 3}
+  prod:
+    control-plane: {kind: control-plane, size: 3}
+    workers:       {kind: worker, size: 4, min: 4, max: 12, autoscale: true}
+    storage:       {kind: storage, size: 3}
+
+edge:                             # where a cluster's front-door address comes from: dns (a name that lists the Ready workers), metallb (a floating address, where the network allows one) or byo.
+                                  # reach: private (the default) is an address inside the network, reached over whatever link the customer brings; public gives the edge workers, and only them, an address the internet can reach (il2 only)
+  mgmt:    {source: dns, reach: private}
+  dsop:    {source: dns, reach: private}
+  dev:     {source: dns, reach: private}
+  staging: {source: dns, reach: private}
+  prod:    {source: dns, reach: private}
+
+gateways:                         # named doors: the ports and protocols a page uses. Each cluster gets one Gateway, with a listener for each page and port
+  apps:     {listeners: [{port: 443, protocol: HTTPS}]}
+  tools:    {listeners: [{port: 443, protocol: HTTPS}]}
+  signin:   {listeners: [{port: 443, protocol: TLS}]}     # TLS passes through to Keycloak, which must see the person's card certificate
+
+expose:                           # who may reach what: one line each, and nothing else to write
+  - {cluster: mgmt,    name: sign-in,   host: id,        to: keycloak,         via: signin,   who: everyone}
+  - {cluster: mgmt,    name: git,       host: git,       to: gitea,            via: tools,    who: maintainers}
+  - {cluster: mgmt,    name: siem,      host: siem,      to: wazuh-server,     via: tools,    who: maintainers}
+  - {cluster: dsop,    name: code,      host: code,      to: gitlab,           via: apps,     who: tenants}
+  - {cluster: dsop,    name: images,    host: images,    to: harbor,           via: apps,     who: tenants}
+  - {cluster: dsop,    name: chat,      host: chat,      to: mattermost,       via: apps,     who: tenants}
+  - {cluster: dsop,    name: findings,  host: findings,  to: defectdojo,       via: tools,    who: maintainers}
+  - {cluster: dsop,    name: inventory, host: inventory, to: dependency-track, via: tools,    who: maintainers}
+  - {cluster: dev,     name: apps,      host: apps,      to: tenant-apps,      via: apps,     who: tenants}
+  - {cluster: staging, name: apps,      host: apps,      to: tenant-apps,      via: apps,     who: tenants}
+  - {cluster: prod,    name: apps,      host: apps,      to: tenant-apps,      via: apps,     who: tenants}
+
+overlays: []                      # the listed escape hatch: a named patch with a reason, for what the file cannot say

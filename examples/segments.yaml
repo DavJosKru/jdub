@@ -1,0 +1,24 @@
+# segments.yaml: who may talk to whom. This is the sample that `jdub fleet check` reads with fleet.yaml. A guard file: it changes only by a reviewed merge request with a signed approval, and SAM may not change it (decision 16).
+# Anything not listed here is refused, on every machine and in every cluster. The provider supplies machines and ONE network; the walls are JDUB's own:
+# a firewall on every machine, a tunnel between two segments only where an opening names that pair, default-deny policy inside each cluster.
+schemaVersion: 1
+kind: segments
+default: deny
+encryption: fips                  # between segments: IPsec through libreswan, in FIPS mode. The only value the checker accepts: one tool for the job
+
+network:
+  range: 10.0.0.0/16              # the one network every machine sits in (one VPC on EC2). A machine belongs to a segment by its cluster, never by its address, subnet or route
+
+segments:                         # each cluster is one segment with the same name: a name and nothing else, because the walls are rules, not address ranges
+  - dsop
+  - dev
+  - staging
+  - prod
+  - mgmt
+
+openings:                         # `environments` means every cluster of kind development, staging or production; two environments may never be joined
+  - {id: promote, from: dsop, to: environments, to-host: ops, ports: [443], why: push a signed artifact into the intake}
+  - {id: read,    from: dsop, to: environments, ports: [6443, 443], mode: read-only, why: SAM and the dashboards read}
+  - {id: sign-in, from: [dsop, environments], to: mgmt, to-host: id, ports: [443], why: "fetch Keycloak's public signing keys, sign people in from a bastion, and let the reconciler call the admin API"}
+  - {id: git,     from: [dsop, environments], to: mgmt, to-host: git, ports: [443], why: "the platform runners on the ops hosts fetch their jobs and clone the repositories from Gitea"}
+  - {id: events,  from: [dsop, environments], to: mgmt, to-host: events, ports: [1514, 1515], why: "a Wazuh agent on each node and ops host sends its security events, and the flow records of the ops hosts, to the SIEM and enrols"}
