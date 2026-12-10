@@ -1,5 +1,5 @@
-# The release of JDUB, made on a forge. A tag that starts with v is judged by the pipeline (which also scans the images the release carries), built (the seed and the scanners,
-# then the release folder), signed, proved and only then published.
+# The release of JDUB, made on a forge. A tag that starts with v is judged by the pipeline, and the images the release carries are scanned (the job neuvector, beside the judge);
+# then the seed and the scanners are built, then the release folder, which is signed, proved and only then published.
 # A run started by hand does all of it except the publishing, so that the whole path can be rehearsed. Hand-written: the pipeline file next to it is generated, this one is not.
 # What it needs once (the signing key, two secrets, one variable, a runner with Docker) and what it does not prove: docs/dev/RELEASE.md.
 name: Release
@@ -27,11 +27,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Run the whole pipeline on this commit, and scan the images the release carries
-        env:
-          # A tag is released only when the scan of the images finished (a gate job); a rehearsal reports a scan that did not finish and goes on.
-          PIPELINE_MODE_NEUVECTOR: ${{ github.ref_type == 'tag' && 'gate' || 'report' }}
-        run: bash ci/run.sh pipeline --image
+      - name: Run the whole pipeline on this commit
+        run: bash ci/run.sh pipeline
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -40,9 +37,31 @@ jobs:
           path: ci-out
           retention-days: 30
           if-no-files-found: ignore
+  neuvector:
+    name: neuvector
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the images the release carries
+        env:
+          # A tag is released only when the scan of the images finished (a gate job); a rehearsal reports a scan that did not finish and goes on.
+          PIPELINE_MODE_NEUVECTOR: ${{ github.ref_type == 'tag' && 'gate' || 'report' }}
+        run: bash ci/run.sh job neuvector --image || test "$?" = 2
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neuvector
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
   seed:
     name: seed-amd64
-    needs: [judge]
+    needs: [judge, neuvector]
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 120
     steps:
@@ -68,7 +87,7 @@ jobs:
           if-no-files-found: error
   tools:
     name: tools
-    needs: [judge]
+    needs: [judge, neuvector]
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 60
     steps:

@@ -7,6 +7,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      image:
+        description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -14,10 +19,12 @@ concurrency:
   cancel-in-progress: true
 env:
   PIPELINE_FORGE: github
+  PIPELINE_IMAGES: ${{ inputs.image }}
 jobs:
   # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example
   # ["self-hosted","linux","x64"]; the square brackets may be left out) for a runner of your own. A job that reports (mode report) may end with
   # exit code 2, which means it found problems: the step passes, the run goes on and the gate decides. Each job keeps ci-out as its artifact.
+  # A job that scans images (neuvector) is in every run and is skipped unless the run is started by hand with the box image ticked. The release workflow runs it as a job of its own.
   definition:
     name: definition
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
@@ -258,6 +265,27 @@ jobs:
           path: ci-out
           retention-days: 30
           if-no-files-found: ignore
+  neuvector:
+    name: neuvector
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.image }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector
+        run: bash ci/run.sh job neuvector --image || test "$?" = 2
+      - name: Keep job-neuvector
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
   nuclei:
     name: nuclei
     needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
@@ -280,7 +308,7 @@ jobs:
           if-no-files-found: ignore
   gate:
     name: gate
-    needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source, nuclei]
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source, neuvector, nuclei]
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 45

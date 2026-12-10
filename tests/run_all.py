@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -65,9 +66,24 @@ FILES = [
     "tests/test_release_tools.py",
     "tests/test_release_workflow.py",
     "tests/test_release_program.py",
+    "tests/test_run_all.py",
     "tests/test_repo_rules.py",
     "tests/test_docs.py",
 ]
+
+
+def clean_env(env: dict) -> dict:
+    """Leave out the variables of a pipeline run, so that a test does not see the run that starts it.
+
+    Inputs:
+        env: an environment, as os.environ gives it.
+    Returns:
+        A copy without the names that start with CI_ or PIPELINE_. The tests job of a pipeline hands CI_OUT, CI_ROOT and CI_HOME to the program it runs, and a test
+        that runs jdub ci in a folder of its own would then write its reports into the folder of the run and not find them.
+    Calls:
+        None.
+    """
+    return {name: value for name, value in env.items() if not name.startswith(("CI_", "PIPELINE_"))}
 
 
 def run_one(name: str) -> tuple:
@@ -79,10 +95,11 @@ def run_one(name: str) -> tuple:
         (tests run, tests skipped, whether it passed, the output).
     Calls:
         subprocess.run - runs an outside command and waits
+        clean_env - Leave out the variables of a pipeline run, so that a test does not see the run that starts it.
         re.search - finds a pattern in text
     """
     module = name[:-3].replace("/", ".")
-    done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=REPO, capture_output=True, text=True, timeout=900)
+    done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=REPO, capture_output=True, text=True, timeout=900, env=clean_env(os.environ))
     text = done.stdout + done.stderr
     ran = re.search(r"Ran (\d+) test", text)
     skipped = re.search(r"skipped=(\d+)", text)

@@ -10,7 +10,7 @@ from jdub.ci import export, table
 from jdub.release import cli as release_cli, tools_part
 
 PATH = support.REPO / ".github" / "workflows" / "release.yml"
-ORDER = ["judge", "seed", "tools", "release", "proof", "publish"]
+ORDER = ["judge", "neuvector", "seed", "tools", "release", "proof", "publish"]
 SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0"
 NOT_COMMANDS = {"nuclei-templates", "ssg-rhel9", "pyyaml"}
 
@@ -68,7 +68,9 @@ class Shape(unittest.TestCase):
         return block(self.text, name)
 
     def test_the_jobs_run_in_one_order_and_each_waits_for_the_one_before(self):
-        """Judge, then the seed and the tools, then release, proof, publish; nothing runs before the judge.
+        """Judge and scan first, then seed and tools, then release, proof, publish.
+
+        Nothing is built before the judge and the scan of the images are both over.
 
         Inputs:
             None.
@@ -81,7 +83,7 @@ class Shape(unittest.TestCase):
             self.job - Take the lines of one job.
         """
         self.assertEqual(names(self.text), ORDER)
-        self.assertEqual([needs(self.job(name)) for name in ORDER], [[], ["judge"], ["judge"], ["seed", "tools"], ["release"], ["proof"]])
+        self.assertEqual([needs(self.job(name)) for name in ORDER], [[], [], ["judge", "neuvector"], ["judge", "neuvector"], ["seed", "tools"], ["release"], ["proof"]])
 
     def test_it_starts_on_a_tag_or_by_hand_and_on_nothing_a_stranger_can_cause(self):
         """No pull request, no comment, no other workflow starts it: the secrets are not for them.
@@ -114,7 +116,7 @@ class Shape(unittest.TestCase):
             self.text.count
         """
         used = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
-        self.assertEqual(len(used), 15)
+        self.assertEqual(len(used), 17)
         self.assertEqual(set(used), {export.CHECKOUT, export.UPLOAD, export.DOWNLOAD, SETUP_PYTHON})
         self.assertEqual(self.text.count(SETUP_PYTHON), 1)
         self.assertEqual(self.text.count("persist-credentials: false"), self.text.count(export.CHECKOUT))
@@ -209,10 +211,11 @@ class Shape(unittest.TestCase):
         self.assertIn("bash ci/run.sh pipeline", self.text)
         self.assertTrue((support.REPO / "ci" / "run.sh").is_file())
 
-    def test_the_judge_scans_the_images_the_release_carries_and_a_tag_makes_the_scan_a_gate(self):
-        """The judge scans the images the release carries, and a tag makes the scan a gate.
+    def test_the_scan_of_the_images_is_a_job_of_its_own_and_a_tag_makes_the_scan_a_gate(self):
+        """A job of its own scans the images, and a tag makes the scan a gate.
 
-        The judge runs the pipeline with the scan of the images, a tagged run needs the scan to finish, and what it found is kept with the other results.
+        The images the release carries are scanned beside the judge, and nothing is built before the scan is over. The judge runs the pipeline as the forge file does, a tagged run
+        needs the scan to finish, and what it found is kept in an artifact of its own.
 
         Inputs:
             None.
@@ -221,15 +224,21 @@ class Shape(unittest.TestCase):
         Calls:
             self.job - Take the lines of one job.
             self.assertIn
+            self.assertNotIn
+            self.assertEqual
+            needs - Read the jobs a GitHub or Gitea job waits for.
             table.load - Read the shared pipeline file and JDUB's definition of which jobs it uses.
             support.repo_settings - Read the settings of the repository itself, with no environment variable and no home folder.
-            self.assertEqual
             table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         """
-        judge = "\n".join(self.job("judge"))
-        self.assertIn("run: bash ci/run.sh pipeline --image", judge)
-        self.assertIn("PIPELINE_MODE_NEUVECTOR: ${{ github.ref_type == 'tag' && 'gate' || 'report' }}", judge)
-        self.assertIn("path: ci-out", judge)
+        scan = "\n".join(self.job("neuvector"))
+        self.assertIn('run: bash ci/run.sh job neuvector --image || test "$?" = 2', scan)
+        self.assertIn("PIPELINE_MODE_NEUVECTOR: ${{ github.ref_type == 'tag' && 'gate' || 'report' }}", scan)
+        self.assertIn("name: neuvector\n          path: ci-out", scan)
+        self.assertNotIn("--image", "\n".join(self.job("judge")))
+        self.assertIn("run: bash ci/run.sh pipeline\n", "\n".join(self.job("judge")) + "\n")
+        for name in ("seed", "tools"):
+            self.assertEqual(needs(self.job(name)), ["judge", "neuvector"], name)
         pipe = table.load(support.repo_settings())
         job = next(one for one in pipe.jobs if one.name == "neuvector")
         self.assertEqual((job.when, job.mode), ("image", "report"))
@@ -334,7 +343,7 @@ class Shape(unittest.TestCase):
                 break
             listed.append(line.strip())
         self.assertEqual(listed, wanted)
-        self.assertEqual(needs(tools), ["judge"])
+        self.assertEqual(needs(tools), ["judge", "neuvector"])
         self.assertIn("needs: [seed, tools]", "\n".join(self.job("release")))
 
     def test_the_proof_puts_the_scanners_on_the_machine_from_the_folder_and_starts_every_one(self):

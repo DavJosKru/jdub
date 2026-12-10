@@ -15,6 +15,14 @@ CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
 DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
 HISTORY = ("gitleaks",)       # the jobs that read the whole history of the repository, so they get all of it
+IMAGE_MINUTES = 120           # a job that pulls and scans images is given more time than the 45 minutes of the others
+IMAGE_INPUT = ("  workflow_dispatch:", "    inputs:", "      image:",
+               "        description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)",
+               "        type: boolean", "        default: false")
+IMAGE_IF = "${{ github.event_name == 'workflow_dispatch' && inputs.image }}"
+IMAGE_NOTE = ("  # A job that scans images (neuvector) is in every run and is skipped unless the run is started by hand with the box image ticked. "
+              "The release workflow runs it as a job of its own.")
+IMAGE_NOTE_GITLAB = "# A job that scans images (neuvector) is in a pipeline only when it is started by hand with the variable PIPELINE_IMAGES set to true."
 RUNNER = "${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '\"ubuntu-latest\"') }}"
 RUNNER_NOTE = (
     "  # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example\n"
@@ -37,6 +45,26 @@ def header(forge: str) -> str:
             "# Guide: docs/dev/PIPELINES.md\n")
 
 
+def waits(pipe: Table, jobs: List[Job], job: Job) -> List[str]:
+    """Name the jobs a job waits for in a workflow, without the ones that run only when asked.
+
+    Inputs:
+        pipe: the pipeline.
+        jobs: the jobs that run.
+        job: this one.
+    Returns:
+        The names that table.before gives, without the jobs that run only when images are asked for. A forge skips a job whose predecessor was skipped, so a job that always
+        runs does not wait for one that sometimes does. A job that is asked for as well, and the gate stages, which run after a skip, still wait for every one.
+    Calls:
+        table.before - Name the jobs a job waits for: every job of the stages before its own.
+    """
+    names = table.before(pipe, jobs, job)
+    if job.when == "image" or job.stage in pipe.always:
+        return names
+    skipped = {other.name for other in jobs if other.when == "image"}
+    return [name for name in names if name not in skipped]
+
+
 def action_job(pipe: Table, jobs: List[Job], job: Job) -> List[str]:
     """Write one job of a GitHub or Gitea workflow.
 
@@ -45,21 +73,24 @@ def action_job(pipe: Table, jobs: List[Job], job: Job) -> List[str]:
         jobs: the jobs that run.
         job: this one.
     Returns:
-        Its lines. It waits for every job of the stages before its own; the gate stage also runs when one of them failed, and reads their artifacts.
+        Its lines. It waits for the jobs of the stages before its own (see waits); the gate stage also runs when one of them failed, and reads their artifacts. A job that
+        runs only when images are asked for says so in its if, is given more time and is run with --image.
     Calls:
-        table.before - Name the jobs a job waits for: every job of the stages before its own.
+        waits - Name the jobs a job waits for in a workflow, without the ones that run only when asked.
     """
-    earlier = table.before(pipe, jobs, job)
+    earlier = waits(pipe, jobs, job)
+    asked = job.when == "image"
     lines = [f"  {job.name}:", f"    name: {job.name}"]
     lines += [f"    needs: [{', '.join(earlier)}]"] if earlier else []
     lines += ["    if: ${{ !cancelled() }}"] if job.stage in pipe.always else []
-    lines += [f"    runs-on: {RUNNER}", "    timeout-minutes: 45", "    steps:", "      - name: Get the code", f"        uses: {CHECKOUT}", "        with:",
+    lines += [f"    if: {IMAGE_IF}"] if asked else []
+    lines += [f"    runs-on: {RUNNER}", f"    timeout-minutes: {IMAGE_MINUTES if asked else 45}", "    steps:", "      - name: Get the code", f"        uses: {CHECKOUT}", "        with:",
               "          persist-credentials: false"]
     lines += ["          fetch-depth: 0"] if job.name in HISTORY else []
     if job.stage == pipe.gate_stage:
         lines += ["      - name: Get the results of the jobs", f"        uses: {DOWNLOAD}", "        with:", "          pattern: job-*", "          path: ci-out",
                   "          merge-multiple: true"]
-    command = f"bash ci/run.sh job {job.name}" + (' || test "$?" = 2' if job.mode == "report" else "")
+    command = f"bash ci/run.sh job {job.name}" + (" --image" if asked else "") + (' || test "$?" = 2' if job.mode == "report" else "")
     return lines + [f"      - name: Run {job.name}", f"        run: {command}", f"      - name: Keep job-{job.name}", "        if: always()", f"        uses: {UPLOAD}",
                     "        with:", f"          name: job-{job.name}", "          path: ci-out", "          retention-days: 30", "          if-no-files-found: ignore"]
 
@@ -78,9 +109,10 @@ def actions(pipe: Table, jobs: List[Job], forge: str) -> str:
         RUNNER_NOTE.rstrip
         action_job - Write one job of a GitHub or Gitea workflow.
     """
-    lines = [header(forge).rstrip("\n"), "name: Pipeline", "on:", "  push:", "    branches: [main]", "  pull_request:", "  workflow_dispatch:", "permissions:",
-             "  contents: read", "concurrency:", "  group: pipeline-${{ github.ref }}", "  cancel-in-progress: true", "env:", f"  PIPELINE_FORGE: {forge}", "jobs:",
-             RUNNER_NOTE.rstrip("\n")]
+    images = any(job.when == "image" for job in jobs)
+    lines = [header(forge).rstrip("\n"), "name: Pipeline", "on:", "  push:", "    branches: [main]", "  pull_request:", *(IMAGE_INPUT if images else ("  workflow_dispatch:",)),
+             "permissions:", "  contents: read", "concurrency:", "  group: pipeline-${{ github.ref }}", "  cancel-in-progress: true", "env:", f"  PIPELINE_FORGE: {forge}",
+             *(["  PIPELINE_IMAGES: ${{ inputs.image }}"] if images else []), "jobs:", RUNNER_NOTE.rstrip("\n"), *([IMAGE_NOTE] if images else [])]
     for job in jobs:
         lines += action_job(pipe, jobs, job)
     return "\n".join(lines) + "\n"
@@ -95,17 +127,20 @@ def gitlab_job(pipe: Table, jobs: List[Job], job: Job, tag: str) -> List[str]:
         job: this one.
         tag: the tag of the runners that take the jobs.
     Returns:
-        Its lines. The gate stage takes the artifacts of the jobs before it and runs when one of them failed; the others take none.
+        Its lines. The gate stage takes the artifacts of the jobs before it and runs when one of them failed; the others take none. A job that runs only when images are
+        asked for has a rule that says so, is given more time and is run with --image.
     Calls:
         table.before - Name the jobs a job waits for: every job of the stages before its own.
     """
     earlier = table.before(pipe, jobs, job)
     gate = job.stage == pipe.gate_stage
-    lines = [f"{job.name}:", f"  stage: {job.stage}", f"  tags: [{tag}]", "  timeout: 45 minutes"]
+    asked = job.when == "image"
+    lines = [f"{job.name}:", f"  stage: {job.stage}", f"  tags: [{tag}]", f"  timeout: {IMAGE_MINUTES if asked else 45} minutes"]
+    lines += ["  rules:", '    - if: $PIPELINE_IMAGES == "true"'] if asked else []
     if earlier:
         lines += ["  needs:"] + [f"    - {{job: {name}, optional: true}}" if gate else f"    - {{job: {name}, artifacts: false, optional: true}}" for name in earlier]
     lines += ["  when: always"] if job.stage in pipe.always else []
-    lines += ["  script:", f"    - bash ci/run.sh job {job.name}"]
+    lines += ["  script:", f"    - bash ci/run.sh job {job.name}" + (" --image" if asked else "")]
     lines += ["  allow_failure:", "    exit_codes: 2"] if job.mode == "report" else []
     return lines + ["  artifacts:", "    when: always", "    paths:", "      - ci-out/", "    expire_in: 30 days"]
 
@@ -124,12 +159,14 @@ def gitlab(pipe: Table, jobs: List[Job], tag: str) -> str:
         gitlab_job - Write one job of the GitLab CI file.
     """
     stages = [stage for stage in pipe.stages if stage != ".pre" and any(job.stage == stage for job in jobs)]
+    images = any(job.when == "image" for job in jobs)
     lines = [header("gitlab").rstrip("\n"),
              f"# It needs a runner that carries the tag {tag}, with bash, git and Python 3 (with venv) on it; a shell-executor runner on a machine of yours works.",
              "# A job that reports (mode report) may end with exit code 2, which means it found problems: the run goes on and the gate decides.",
+             *([IMAGE_NOTE_GITLAB] if images else []),
              "workflow:", "  rules:", '    - if: $CI_PIPELINE_SOURCE == "merge_request_event"', '    - if: $CI_COMMIT_BRANCH == "main"',
              "    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/", "stages:"] + [f"  - {stage}" for stage in stages]
-    lines += ["variables:", "  PIPELINE_FORGE: gitlab", '  GIT_DEPTH: "0"']
+    lines += ["variables:", "  PIPELINE_FORGE: gitlab", '  GIT_DEPTH: "0"'] + (['  PIPELINE_IMAGES: "false"'] if images else [])
     for job in jobs:
         lines += gitlab_job(pipe, jobs, job, tag)
     return "\n".join(lines) + "\n"
@@ -154,7 +191,7 @@ def render(cfg: Settings, forge: str) -> str:
     if forge not in FILES:
         raise JdubError(f"'{forge}' is not a forge JDUB writes files for; they are {', '.join(FILES)}")
     pipe = table.load(cfg)
-    jobs = table.chosen(pipe, {})
+    jobs = table.chosen(pipe, {"PIPELINE_IMAGES": "true"})     # the jobs that scan images are listed, and a run skips them unless it is asked for them
     if forge == "gitlab":
         return gitlab(pipe, jobs, checks.load_conf(cfg, {}).get("CI_GITLAB_TAGS", "jdub"))
     return actions(pipe, jobs, forge)
