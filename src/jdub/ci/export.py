@@ -18,11 +18,16 @@ HISTORY = ("gitleaks",)       # the jobs that read the whole history of the repo
 IMAGE_MINUTES = 120           # a job that pulls and scans images is given more time than the 45 minutes of the others
 IMAGE_INPUT = ("  workflow_dispatch:", "    inputs:", "      image:",
                "        description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)",
-               "        type: boolean", "        default: false")
-IMAGE_IF = "${{ github.event_name == 'workflow_dispatch' && inputs.image }}"
-IMAGE_NOTE = ("  # A job that scans images (neuvector) is in every run and is skipped unless the run is started by hand with the box image ticked. "
+               "        type: boolean", "        default: true")
+# When the images are scanned: on a push to main (unless the repository variable CI_SCAN_IMAGES is false) and in a run started by hand with the box ticked.
+IMAGES_ASKED = "(github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false')"
+IMAGE_IF = "${{ " + IMAGES_ASKED + " }}"
+IMAGE_ENV = "  PIPELINE_IMAGES: ${{ " + IMAGES_ASKED + " }}"
+IMAGE_NOTE = ("  # A job that scans images (neuvector) is in every run. It runs on a push to main and in a run started by hand with the box image ticked (it is ticked "
+              "from the start), and is skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves it out of a push. "
               "The release workflow runs it as a job of its own.")
-IMAGE_NOTE_GITLAB = "# A job that scans images (neuvector) is in a pipeline only when it is started by hand with the variable PIPELINE_IMAGES set to true."
+IMAGE_NOTE_GITLAB = ("# A job that scans images (neuvector) runs on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and is not in a merge request. "
+                     "The variable CI_SCAN_IMAGES set to false leaves it out of main.")
 RUNNER = "${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '\"ubuntu-latest\"') }}"
 RUNNER_NOTE = (
     "  # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example\n"
@@ -112,7 +117,7 @@ def actions(pipe: Table, jobs: List[Job], forge: str) -> str:
     images = any(job.when == "image" for job in jobs)
     lines = [header(forge).rstrip("\n"), "name: Pipeline", "on:", "  push:", "    branches: [main]", "  pull_request:", *(IMAGE_INPUT if images else ("  workflow_dispatch:",)),
              "permissions:", "  contents: read", "concurrency:", "  group: pipeline-${{ github.ref }}", "  cancel-in-progress: true", "env:", f"  PIPELINE_FORGE: {forge}",
-             *(["  PIPELINE_IMAGES: ${{ inputs.image }}"] if images else []), "jobs:", RUNNER_NOTE.rstrip("\n"), *([IMAGE_NOTE] if images else [])]
+             *([IMAGE_ENV] if images else []), "jobs:", RUNNER_NOTE.rstrip("\n"), *([IMAGE_NOTE] if images else [])]
     for job in jobs:
         lines += action_job(pipe, jobs, job)
     return "\n".join(lines) + "\n"
@@ -164,8 +169,10 @@ def gitlab(pipe: Table, jobs: List[Job], tag: str) -> str:
              f"# It needs a runner that carries the tag {tag}, with bash, git and Python 3 (with venv) on it; a shell-executor runner on a machine of yours works.",
              "# A job that reports (mode report) may end with exit code 2, which means it found problems: the run goes on and the gate decides.",
              *([IMAGE_NOTE_GITLAB] if images else []),
-             "workflow:", "  rules:", '    - if: $CI_PIPELINE_SOURCE == "merge_request_event"', '    - if: $CI_COMMIT_BRANCH == "main"',
-             "    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/", "stages:"] + [f"  - {stage}" for stage in stages]
+             "workflow:", "  rules:", '    - if: $CI_PIPELINE_SOURCE == "merge_request_event"',
+             *(['    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES != "false"', "      variables:",
+                '        PIPELINE_IMAGES: "true"'] if images else []),
+             '    - if: $CI_COMMIT_BRANCH == "main"', "    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/", "stages:"] + [f"  - {stage}" for stage in stages]
     lines += ["variables:", "  PIPELINE_FORGE: gitlab", '  GIT_DEPTH: "0"'] + (['  PIPELINE_IMAGES: "false"'] if images else [])
     for job in jobs:
         lines += gitlab_job(pipe, jobs, job, tag)

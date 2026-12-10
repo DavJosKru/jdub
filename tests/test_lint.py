@@ -10,6 +10,9 @@ from jdub import JdubError, kinds, lint, profile
 from jdub.lint import airgap, docs, names, neutral, pin, schemas
 
 BANNED = ["Big" + " Bang", "Big" + "Bang", "big" + "bang", "twist" + "cli", "Twist" + "lock", "Prisma" + " Cloud", "prisma" + "cloud"]
+# The other AI assistants and coding agents, written in pieces so that this file does not hold them either.
+ASSISTANTS = ["Clau" + "de", "Anthro" + "pic", "Open" + "Code", "open" + "code", "Open" + "AI", "Chat" + "GPT", "chat" + " gpt", "Co" + "pilot",
+              "co" + "-pilot", "Gem" + "ini", "Co" + "dex"]
 
 
 def plant(lab, rel, text):
@@ -564,6 +567,44 @@ class NamesTests(Base):
             self.assertEqual(len(problems), 1, word)
             self.assertTrue(problems[0].startswith("docs/x.md:3: uses a name JDUB does not use"), problems[0])
             self.assertIn("BB core", problems[0])
+
+    def test_other_assistants_are_found_in_text_and_in_file_names(self):
+        """The name of another AI assistant is reported in a line, and in the name of a file.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            plant - Write a file into a lab, making its folder.
+            names.check
+            self.assertEqual
+            self.assertTrue
+        """
+        for word in ASSISTANTS:
+            plant(self.lab, "docs/x.md", f"# x\n\nsee {word.upper()} and {word}\n")
+            problems = names.check(self.cfg)
+            self.assertEqual(len(problems), 1, word)
+            self.assertTrue(problems[0].startswith("docs/x.md:3: uses a name JDUB does not use"), problems[0])
+        plant(self.lab, "docs/x.md", "# x\n\nfine\n")
+        plant(self.lab, f"docs/{ASSISTANTS[0].lower()}-notes.md", "# notes\n\nfine\n")
+        self.assertEqual(names.check(self.cfg), [f"docs/{ASSISTANTS[0].lower()}-notes.md: is named with a name JDUB does not use"])
+
+    def test_ordinary_words_next_to_them_are_fine(self):
+        """Open code, open air and the like are not the name of an assistant.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            plant - Write a file into a lab, making its folder.
+            self.assertEqual
+            names.check
+        """
+        plant(self.lab, "docs/x.md", "# x\n\nopen code review, the open air, a decoded text, an autopilot, a pilot study, a code explorer, "
+              "a gem in the sand, cod and chips, a chat with a friend, a co-operative\n")
+        self.assertEqual(names.check(self.cfg), [])
 
     def test_bb_core_is_the_way_to_write_it(self):
         """The name the platform is written with is fine.

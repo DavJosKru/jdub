@@ -249,10 +249,10 @@ class CommittedTests(unittest.TestCase):
             job = "\n".join(block(committed("gitlab"), name, 0))
             self.assertEqual("  allow_failure:\n    exit_codes: 2" in job, name in REPORTS, name)
 
-    def test_the_scan_of_the_images_is_in_every_run_and_runs_only_when_the_run_asks_for_it(self):
-        """The scan of the images is listed in every run and runs only when the run asks for it.
+    def test_the_scan_of_the_images_is_in_every_run_and_runs_on_a_push_or_when_asked_by_hand(self):
+        """The scan of the images is in every run and runs on a push to main or when a run by hand asks.
 
-        The job is listed with a condition, more time and the flag, the run is asked by hand, and no other job reads the box.
+        The job is listed with a condition, more time and the flag, the box is ticked from the start, and no other job reads the box.
 
         Inputs:
             None.
@@ -264,16 +264,17 @@ class CommittedTests(unittest.TestCase):
             block - Take the lines of one job out of a file.
             self.assertNotIn
             needs - Read the jobs a GitHub or Gitea job waits for.
+            self.assertLess
             self.assertEqual
         """
         for forge in ("github", "gitea"):
             text = committed(forge)
             head = text.split("jobs:")[0]
             self.assertIn("  workflow_dispatch:\n    inputs:\n      image:\n        description: ", head, forge)
-            self.assertIn("        type: boolean\n        default: false\n", head, forge)
-            self.assertIn("  PIPELINE_IMAGES: ${{ inputs.image }}\n", head, forge)
+            self.assertIn("        type: boolean\n        default: true\n", head, forge)
+            self.assertIn("  PIPELINE_IMAGES: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}\n", head, forge)
             job = "\n".join(block(text, "neuvector")) + "\n"
-            self.assertIn("    if: ${{ github.event_name == 'workflow_dispatch' && inputs.image }}\n", job, forge)
+            self.assertIn("    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}\n", job, forge)
             self.assertIn("    timeout-minutes: 120\n", job, forge)
             self.assertNotIn("neuvector", needs(block(text, "nuclei")), forge)
             self.assertIn("neuvector", needs(block(text, "gate")), forge)
@@ -287,6 +288,9 @@ class CommittedTests(unittest.TestCase):
         self.assertIn("    - bash ci/run.sh job neuvector --image\n", job)
         self.assertIn("  timeout: 120 minutes\n", job)
         self.assertIn('variables:\n  PIPELINE_FORGE: gitlab\n  GIT_DEPTH: "0"\n  PIPELINE_IMAGES: "false"\n', gitlab)
+        self.assertIn('    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES != "false"\n'
+                      '      variables:\n        PIPELINE_IMAGES: "true"\n', gitlab)
+        self.assertLess(gitlab.index('$CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES'), gitlab.index('    - if: $CI_COMMIT_BRANCH == "main"\n'))
         self.assertEqual([name for name in USED if "  rules:" in block(gitlab, name, 0)], IMAGES)
 
     def test_only_the_job_that_reads_the_whole_history_gets_all_of_it(self):

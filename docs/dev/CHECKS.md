@@ -10,7 +10,7 @@ JDUB follows the rules of SAM's repository, because it is SAM's companion. The c
 - **Nothing is hard-coded that a person might change.** A port, a name, a time or a limit is a line of `vars/jdub.env`, and `tests/test_settings.py` fails when the file and the code disagree, or when a line has no comment.
 - **Every test file is listed in `tests/run_all.py`**, so that none is forgotten.
 - **Guides for people never mention build steps or source paths** (`vars/lint.env` lists the words). Notes for maintainers live in `docs/dev/`.
-- **Four names are banned everywhere**: the long name of the platform (write "BB core"), and a commercial scanner under three of its names. Say PaaS, and name only free scanners. The check builds its pattern from pieces, so its own file does not hold the names.
+- **Some names are banned everywhere**, in the text of every file and in file names: the long name of the platform (write "BB core"), a commercial scanner under three of its names, and the other AI assistants and coding agents (JDUB works in a similar way and never names them). Say PaaS, and name only free scanners. The check builds its pattern from pieces, so its own file does not hold the names, and each assistant is split where the pieces are not words of their own, so that ordinary text such as "open code" is left alone.
 - **Docs are always updated**: `tests/test_docs.py` fails when a command or a setting has no entry in the guides.
 - **The three style scripts are SAM's, untouched.** `scripts/codecheck.py`, `scripts/docscan.py` and `scripts/commentscan.py` are copies. `scripts/FROM_SAM.txt` holds the hash of each. `tests/test_repo_rules.py` fails when one was edited by hand, and `tests/test_sam_contract.py` fails when SAM's own copy has changed since (take the new one over and write its hash in the file). Line ends do not count.
 
@@ -22,7 +22,7 @@ JDUB follows the rules of SAM's repository, because it is SAM's companion. The c
 | --- | --- |
 | `neutral` | a file above the adapters names a cloud provider |
 | `airgap` | a file other than `src/jdub/seed.py` imports a network module, or an image in the lock has no fixed tag |
-| `names` | a banned name appears in any text file |
+| `names` | a banned name appears in any text file or in the name of one |
 | `docs` | a link goes nowhere, an index does not link a page, a guide's file name is not a plain name, a page does not start with `# `, or a guide for people holds a forbidden word |
 | `schemas` | a schema cannot be read or uses a keyword the checker would silently ignore, a profile or example breaks its schema, or a kind has no example |
 | `pin` | the shared pipeline differs from its pin; see [PIPELINES.md](PIPELINES.md) |

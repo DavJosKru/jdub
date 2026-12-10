@@ -3,10 +3,13 @@
 # Guide: docs/dev/PIPELINES.md
 # It needs a runner that carries the tag jdub, with bash, git and Python 3 (with venv) on it; a shell-executor runner on a machine of yours works.
 # A job that reports (mode report) may end with exit code 2, which means it found problems: the run goes on and the gate decides.
-# A job that scans images (neuvector) is in a pipeline only when it is started by hand with the variable PIPELINE_IMAGES set to true.
+# A job that scans images (neuvector) runs on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and is not in a merge request. The variable CI_SCAN_IMAGES set to false leaves it out of main.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES != "false"
+      variables:
+        PIPELINE_IMAGES: "true"
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/
 stages:

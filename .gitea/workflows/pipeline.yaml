@@ -11,7 +11,7 @@ on:
       image:
         description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -19,12 +19,12 @@ concurrency:
   cancel-in-progress: true
 env:
   PIPELINE_FORGE: gitea
-  PIPELINE_IMAGES: ${{ inputs.image }}
+  PIPELINE_IMAGES: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
 jobs:
   # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example
   # ["self-hosted","linux","x64"]; the square brackets may be left out) for a runner of your own. A job that reports (mode report) may end with
   # exit code 2, which means it found problems: the step passes, the run goes on and the gate decides. Each job keeps ci-out as its artifact.
-  # A job that scans images (neuvector) is in every run and is skipped unless the run is started by hand with the box image ticked. The release workflow runs it as a job of its own.
+  # A job that scans images (neuvector) is in every run. It runs on a push to main and in a run started by hand with the box image ticked (it is ticked from the start), and is skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves it out of a push. The release workflow runs it as a job of its own.
   definition:
     name: definition
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
@@ -268,7 +268,7 @@ jobs:
   neuvector:
     name: neuvector
     needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.image }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 120
     steps:

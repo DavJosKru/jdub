@@ -48,7 +48,8 @@ jobs:
   verify: {use: false, stage: release, reason: "it checks SAM's published image from outside; JDUB's release job checks its own files before they are published"}
   offline-folder: {use: false, stage: offline-folder, reason: "it makes SAM's offline folder from SAM's image; JDUB's release job makes its own (decision 29)"}
 # Jobs that only JDUB runs: SAM's pipeline does not have them, so they are not in the shared file. Each says its stage (one of the shared stages), its mode, the files it leaves in ci-out and
-# why it is JDUB's. A job with when: image runs only when a run asks for images (./ci/run.sh pipeline --image, a run of a forge started by hand with images asked for, and the release
-# workflow), because it needs Docker and a network. The files of the forges list it, so it is in every run and is skipped unless it is asked for.
+# why it is JDUB's. A job with when: image runs only when a run asks for images (./ci/run.sh pipeline --image, a push to main on a forge or a run of it started by hand with images
+# asked for, and the release workflow), because it needs Docker and a network. The files of the forges list it, so it is in every run and is skipped unless it is asked for (a pull
+# request skips it).
 own:
   neuvector: {stage: scan-image, mode: report, when: image, artifacts: "ci-out/neuvector.json ci-out/neuvector/", reason: "SAM scans its own image with Grype, because that image is too big for the scanner of NeuVector (it stops after 20 minutes); JDUB ships other projects' small images in its seed, and this job scans them with NeuVector before a release"}
