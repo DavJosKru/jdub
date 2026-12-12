@@ -85,6 +85,7 @@ argv = sys.argv[1:]
 open("@CALLS@", "a").write(" ".join(argv) + chr(10))
 open(argv[argv.index("-o") + 1], "wb").write(b"a tar of images")
 '''
+LEGS = ["neuvector-k3s", "neuvector-registry", "neuvector-garage", "neuvector-coredns", "neuvector-system"]
 CLEAN = {"report": {"vulnerabilities": []}}
 FOUND = {"report": {"cvedb_version": "3.945", "cvedb_create_time": "2026-12-09T02:00:00Z", "vulnerabilities": [
     {"name": "CVE-2026-0001", "severity": "Critical", "package_name": "openssl", "package_version": "3.0.1", "fixed_version": "3.0.2", "link": "https://example.test/1"},
@@ -95,9 +96,8 @@ AIRGAP = b"the k3s system images"
 AIRGAP_REFS = ["docker.io/rancher/mirrored-pause:3.6", "docker.io/rancher/local-path-provisioner:v0.0.31"]
 
 
-@unittest.skipIf(os.name == "nt", "the fake programs are scripts; the pipeline runs on Linux")
-class NeuvectorTests(unittest.TestCase):
-    """The job in a copy of the files it reads, with a Docker that is a script and a world kept in a file."""
+class FakeEngine:
+    """A copy of the files the job reads, with a Docker that is a script and a world kept in a file: what the tests of the job and of its jobs for each image stand on."""
 
     def setUp(self):
         """Make the repository copy, the folder of fake programs and the world of the fake Docker.
@@ -124,6 +124,21 @@ class NeuvectorTests(unittest.TestCase):
         self.world_path = self.lab.path / "world.json"
         self.have = ["docker.io/neuvector/scanner:latest"]
         self.sleeps: List[float] = []
+
+    def nap(self, seconds: float) -> None:
+        """Stand in for time.sleep: keep the waits of the job and let the waits of subprocess go by.
+
+        The patch holds for the whole process, and subprocess itself sleeps a few milliseconds while it waits for a program, more often when the computer is busy.
+
+        Inputs:
+            seconds: how long the caller wanted to wait.
+        Returns:
+            Nothing. A wait of a second or more is kept in self.sleeps and nobody waits.
+        Calls:
+            self.sleeps.append
+        """
+        if seconds >= 1:
+            self.sleeps.append(seconds)
 
     def world(self, **more: Any) -> None:
         """Write the world of the fake Docker: its images, its reports and what fails.
@@ -187,7 +202,7 @@ class NeuvectorTests(unittest.TestCase):
         """
         self.world(**more)
         self.program("docker", DOCKER)
-        with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.sleeps.append):
+        with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.nap):
             return neuvector.neuvector(ctx or self.ctx())
 
     def go_named(self, names: List[str], ctx: Optional[jobs.Ctx] = None, **more: Any) -> int:
@@ -208,7 +223,7 @@ class NeuvectorTests(unittest.TestCase):
         """
         self.world(**more)
         self.program("docker", DOCKER)
-        with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.sleeps.append):
+        with mock.patch("jdub.ci.neuvector.time.sleep", side_effect=self.nap):
             return neuvector.scan_images(ctx or self.ctx(), names)
 
     def asked(self) -> List[List[str]]:
@@ -256,6 +271,10 @@ class NeuvectorTests(unittest.TestCase):
             entry["digest"] = digest
         data["files"]["k3s-airgap"]["sha256"]["amd64"] = hashlib.sha256(hash_of).hexdigest() if hash_of else ""
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+@unittest.skipIf(os.name == "nt", "the fake programs are scripts; the pipeline runs on Linux")
+class NeuvectorTests(FakeEngine, unittest.TestCase):
+    """The job that scans every image of a release in one run, in a copy of the files it reads."""
 
     def test_every_image_of_the_lock_is_scanned_through_a_registry_that_lives_for_the_scan(self):
         """The images of the lock are scanned through a registry that lives for the scan.
@@ -939,39 +958,51 @@ class DefinitionTests(unittest.TestCase):
             Nothing.
         Calls:
             table.parse - Read the pipeline file: its settings and its jobs, in the order of the file.
-            self.assertNotIn
+            self.assertFalse
             table.load
-            table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
             self.assertEqual
-            self.assertIn
+            table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         """
         shared = table.parse((self.cfg.root / "pipelines" / "shared" / "pipeline.env").read_text(encoding="utf-8"))[1]
-        self.assertNotIn("neuvector", [job.name for job in shared])
+        self.assertFalse([job.name for job in shared if job.name.startswith("neuvector") and job.name != "neuvector-scan"])
         pipe = table.load(self.cfg)
-        self.assertNotIn("neuvector", [job.name for job in table.chosen(pipe, {})])
+        self.assertEqual([job.name for job in table.chosen(pipe, {}) if job.name.startswith("neuvector")], [])
         names = [job.name for job in table.chosen(pipe, {"PIPELINE_IMAGES": "true"})]
-        self.assertEqual(names[names.index("neuvector") - 1], "grype-source")
-        self.assertEqual(names[names.index("neuvector") + 1:], ["nuclei", "gate"])
-        job = next(one for one in table.chosen(pipe, {"PIPELINE_IMAGES": "1"}) if one.name == "neuvector")
-        self.assertEqual((job.stage, job.mode, job.when), ("scan-image", "report", "image"))
-        self.assertIn("ci-out/neuvector.json", job.artifacts)
+        self.assertEqual(names[names.index(LEGS[0]) - 1], "neuvector-scan")
+        self.assertEqual(names[names.index(LEGS[0]):], LEGS + ["nuclei", "gate"])
+        job = next(one for one in table.chosen(pipe, {"PIPELINE_IMAGES": "1"}) if one.name == "neuvector-k3s")
+        self.assertEqual((job.stage, job.mode, job.when, job.group, job.leg), ("scan-image", "report", "image", "neuvector", "k3s"))
+        self.assertEqual(job.artifacts, ("ci-out/neuvector-k3s.json", "ci-out/neuvector/"))
 
-    def test_a_release_can_make_the_scan_a_gate_and_the_runner_knows_the_job(self):
-        """PIPELINE_MODE_NEUVECTOR=gate changes its mode for one run, and run.py has code for it.
+    def test_a_release_can_make_the_scan_a_gate_and_the_runner_knows_the_jobs(self):
+        """A release makes the scans a gate with one variable, and the runner has code for each job.
+
+        PIPELINE_MODE_NEUVECTOR=gate changes the mode of the jobs of every image for one run, and run.py has code for them.
+
+        The variable of one image comes before the one of the group.
 
         Inputs:
             None.
         Returns:
             Nothing.
         Calls:
-            table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
             table.load
             self.assertEqual
+            table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
+            self.assertIsNotNone
+            run.function_of
             self.assertIn
+            table.whole
         """
-        job = next(one for one in table.chosen(table.load(self.cfg), {"PIPELINE_IMAGES": "true", "PIPELINE_MODE_NEUVECTOR": "gate"}) if one.name == "neuvector")
-        self.assertEqual(job.mode, "gate")
+        pipe = table.load(self.cfg)
+        asked = {"PIPELINE_IMAGES": "true", "PIPELINE_MODE_NEUVECTOR": "gate"}
+        self.assertEqual({job.name: job.mode for job in table.chosen(pipe, asked) if job.group}, {name: "gate" for name in LEGS})
+        one = {job.name: job.mode for job in table.chosen(pipe, {**asked, "PIPELINE_MODE_NEUVECTOR_REGISTRY": "report", "SCANNER_NEUVECTOR_GARAGE": "off"}) if job.group}
+        self.assertEqual(one, {"neuvector-k3s": "gate", "neuvector-registry": "report", "neuvector-coredns": "gate", "neuvector-system": "gate"})
+        for job in table.chosen(pipe, asked):
+            self.assertIsNotNone(run.function_of(job), job.name)
         self.assertIn("neuvector", run.FUNCTIONS)
+        self.assertEqual(table.whole(pipe, "neuvector", asked).mode, "gate")
 
     def test_the_own_section_says_why_the_job_is_jdubs_and_what_it_leaves(self):
         """Each own job gives its stage, mode, artifacts and reason, in the words the lint check reads.
@@ -988,7 +1019,8 @@ class DefinitionTests(unittest.TestCase):
         own = yamlish.load_file(str(self.cfg.root / "pipelines" / "definition.yaml"))["own"]
         self.assertEqual(list(own), ["neuvector"])
         self.assertIn("Grype", own["neuvector"]["reason"])
-        self.assertEqual(own["neuvector"]["artifacts"].split(), ["ci-out/neuvector.json", "ci-out/neuvector/"])
+        self.assertEqual(own["neuvector"]["each"], "images")
+        self.assertEqual(own["neuvector"]["artifacts"].split(), ["ci-out/neuvector-{leg}.json", "ci-out/neuvector/"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,10 @@ from jdub.ci import jobs, run, table
 
 USED = ["definition", "code-rules", "yamllint", "checkov", "sbom-source", "tests", "shell-syntax", "shellcheck", "ruff", "gitleaks", "opengrep",
         "grype-source", "nuclei", "gate"]
+LEGS = ["neuvector-k3s", "neuvector-registry", "neuvector-garage", "neuvector-coredns", "neuvector-system"]     # the scan of each image, in a run that asks for images
+BUILD = ["build-image"]     # the job that makes JDUB's own image, in such a run
+SCANS = ["image-secrets", "grype", "sbom", "image-unauthorized", "image-hardening", "neuvector-scan"]     # the jobs that scan that image
+ASKED = USED[:5] + BUILD + USED[5:12] + SCANS + LEGS + USED[12:]     # the jobs of a run that asks for images
 
 
 class RunBase(unittest.TestCase):
@@ -28,7 +32,7 @@ class RunBase(unittest.TestCase):
             jobs.make - Make the context of a run.
             self.ctx.out.mkdir
         """
-        self.lab = support.Lab(parts=("vars", "pipelines"))
+        self.lab = support.Lab(parts=("vars", "pipelines", "bundles"))
         self.addCleanup(self.lab.close)
         self.lines: List[str] = []
         self.ctx = jobs.make(self.lab.cfg, {"PATH": "", "CI_HOME": str(self.lab.path / "home")}, self.lines.append)
@@ -379,29 +383,27 @@ class GateTests(RunBase):
         Returns:
             Nothing.
         Calls:
-            self.assertNotIn
+            self.assertEqual
             run.judged - List the jobs that the gate judges.
             dataclasses.replace - copies a dataclass with changes
-            self.assertIn
             self.settle - Write the result of every judged job, passed unless said, and the reports the jobs declare.
-            self.assertEqual
             run.gate_job - Judge the run: it passes when every gate job passed, and the report jobs that did not are listed.
             self.verdict - Read what the gate wrote.
         """
         import dataclasses
-        self.assertNotIn("neuvector", [job.name for job in run.judged(self.ctx)])
+        self.assertEqual([job.name for job in run.judged(self.ctx) if job.group], [])
         self.ctx = dataclasses.replace(self.ctx, env={**self.ctx.env, "PIPELINE_IMAGES": "true"})
-        self.assertIn("neuvector", [job.name for job in run.judged(self.ctx)])
-        self.settle(neuvector="failed")
+        self.assertEqual([job.name for job in run.judged(self.ctx) if job.group], LEGS)
+        self.settle(neuvector_k3s="failed")
         self.assertEqual(run.gate_job(self.ctx), 0)
-        self.assertEqual([line.split(":")[0] for line in self.verdict()["warnings"]], ["neuvector"])
+        self.assertEqual([line.split(":")[0] for line in self.verdict()["warnings"]], ["neuvector-k3s"])
         self.ctx = dataclasses.replace(self.ctx, env={**self.ctx.env, "PIPELINE_MODE_NEUVECTOR": "gate"})
-        self.settle(neuvector="failed")
+        self.settle(neuvector_k3s="failed", neuvector_garage="failed")
         self.assertEqual(run.gate_job(self.ctx), 1)
-        self.assertEqual([line.split(":")[0] for line in self.verdict()["failed"]], ["neuvector"])
-        self.settle(neuvector="did not run")
+        self.assertEqual([line.split(":")[0] for line in self.verdict()["failed"]], ["neuvector-k3s", "neuvector-garage"])
+        self.settle(neuvector_system="did not run")
         self.assertEqual(run.gate_job(self.ctx), 1)
-        self.assertEqual(self.verdict()["failed"][0].split(" ")[0], "neuvector:")
+        self.assertEqual(self.verdict()["failed"][0].split(" ")[0], "neuvector-system:")
 
 
 class PipelineTests(RunBase):
@@ -526,7 +528,7 @@ class PipelineTests(RunBase):
     def test_a_run_that_asks_for_images_scans_them_after_the_scans_of_the_files_and_before_the_end_to_end_test(self):
         """A run that asks for images scans them after the scans of the files.
 
-        The scan of the images is one more job of the run, in its stage, and the gate judges it with the rest.
+        The scan of each image is one more job of the run, in its stage, and the gate judges them with the rest.
 
         Inputs:
             None.
@@ -543,8 +545,8 @@ class PipelineTests(RunBase):
         self.ctx = dataclasses.replace(self.ctx, env={**self.ctx.env, "PIPELINE_IMAGES": "true"})
         order = self.plan()
         self.assertEqual(run.pipeline(self.ctx, []), 0)
-        self.assertEqual(order, USED[:12] + ["neuvector"] + USED[12:-1])
-        self.assertEqual(self.read("neuvector")["status"], "passed")
+        self.assertEqual(order, ASKED[:-1])
+        self.assertEqual([self.read(name)["status"] for name in BUILD + SCANS + LEGS], ["passed"] * len(BUILD + SCANS + LEGS))
 
     def test_a_scan_of_the_images_that_did_not_finish_is_a_warning_in_a_rehearsal_and_stops_a_release(self):
         """A scan of the images that did not finish is a warning, or stops a release.
@@ -567,18 +569,18 @@ class PipelineTests(RunBase):
         """
         import dataclasses
         self.ctx = dataclasses.replace(self.ctx, env={**self.ctx.env, "PIPELINE_IMAGES": "true"})
-        order = self.plan(neuvector=1)
+        order = self.plan(neuvector_garage=1)
         self.assertEqual(run.pipeline(self.ctx, []), 0)
-        self.assertEqual(self.read("neuvector")["status"], "warning")
+        self.assertEqual([self.read(name)["status"] for name in LEGS], ["passed", "passed", "warning", "passed", "passed"])
         self.assertIn("nuclei", order)
         self.ctx = dataclasses.replace(self.ctx, env={**self.ctx.env, "PIPELINE_MODE_NEUVECTOR": "gate"})
         order.clear()
         self.lines.clear()
         self.assertEqual(run.pipeline(self.ctx, []), 1)
-        self.assertEqual(order, USED[:12] + ["neuvector"])
+        self.assertEqual(order, ASKED[:-2])
         self.assertIn("-- nuclei did not start: a gate job of an earlier stage failed", self.lines)
         failed = json.loads((self.ctx.out / "gate.json").read_text(encoding="utf-8"))["failed"]
-        self.assertEqual(failed[0].split(" ")[0], "neuvector:")
+        self.assertEqual(failed[0].split(" ")[0], "neuvector-garage:")
 
     def test_named_jobs_run_alone_without_the_gate_and_an_unknown_name_is_refused(self):
         """With names only those jobs run, and a name that is not a job that runs lists the ones that are.

@@ -109,7 +109,8 @@ def check(cfg: Settings) -> List[str]:
         cfg: the settings.
     Returns:
         The problems: a file that changed, was added or is gone since the pin; a job the definition does not list or lists without a reason when it is off;
-        a job the shared pipeline does not have; a job whose stage differs. When the shared file of the jobs cannot be read the jobs are not compared, and that is a problem.
+        a job the shared pipeline does not have; a job whose stage differs; a job with a mode that is not report or gate, or a when that is not image.
+        When the shared file of the jobs cannot be read the jobs are not compared, and that is a problem.
     Calls:
         shared - Name the folder that holds the shared pipeline.
         digests - Hash every file of the shared pipeline except the pin file.
@@ -143,4 +144,7 @@ def check(cfg: Settings) -> List[str]:
             problems.append(f"pipelines/definition.yaml: the job {name} is in stage {entry.get('stage')}, and the shared pipeline has it in {mine[name]}")
         if entry.get("use") is False and not entry.get("reason"):
             problems.append(f"pipelines/definition.yaml: the job {name} is off and gives no reason")
+        mode, when = entry.get("mode", "report"), entry.get("when", "")
+        if mode not in ("report", "gate") or when not in ("", "image"):
+            problems.append(f"pipelines/definition.yaml: the job {name} has the mode {mode!r} and runs when {when!r}: a mode is report or gate, and when is image or nothing")
     return problems + own(written.get("own") or {}, mine)

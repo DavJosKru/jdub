@@ -1,6 +1,6 @@
 # Memory
 
-JDUB has to run on a small laptop, so what it uses is measured and written down instead of guessed. The aim is that the whole platform fits in 6 GB while idle. That number is `JDUB_MEMORY_TARGET_MB`; it is a target taken from the design. The first real measurement is in the table below: one idle node with its helper containers used 554 MiB, and nothing has been measured for three nodes yet.
+JDUB has to run on a small laptop, so what it uses is measured and written down instead of guessed. The aim is that the whole platform fits in 6 GB while idle. That number is `JDUB_MEMORY_TARGET_MB`; it is a target taken from the design. The real measurements are below: one idle node with its helper containers used 554 MiB the first time and 677 MiB the second, and nothing has been measured for three nodes yet.
 
 ## What you will have at the end
 
@@ -41,7 +41,7 @@ memory in use by jdub-local (idle)
 | Helper containers | 24.2 MiB: registry 7.2, object store 4.9, DNS 12.1 |
 | `standard` and the helpers together | 554.1 MiB of the 6144 MiB budget, which leaves 5589.9 MiB for what M2 to M5 add |
 
-These come from `./jdub accept` on 2026-11-15 (17:16 UTC): Docker 29.8.0 inside WSL 2 on Windows, cgroup v1, 11.7 GB offered to containers, 8 processors, read from `docker stats` 60 seconds after the cluster was ready. That is one computer and one run, so read them as a first figure, not a promise. `./jdub accept` measures one node only. To see three, stop your own cluster (`./jdub down`), then run `./jdub up --profile local-dev --name three` and `./jdub measure --settle --name three`; two clusters that run at once need different `JDUB_API_PORT` and `JDUB_REGISTRY_PORT` settings. The report keeps the idle table. The figures the stand-in runtime prints in tests are made up and are never shown here.
+These come from `./jdub accept` on 2026-11-15 (17:16 UTC): Docker 29.8.0 inside WSL 2 on Windows, cgroup v1, 11.7 GB offered to containers, 8 processors, read from `docker stats` 60 seconds after the cluster was ready. That is one computer, so read them as a first figure, not a promise. The same check on 2026-12-11 (17:20 UTC, Docker 29.10.0, the same computer) gave 646.1 MiB for the node, 31.2 MiB for the helpers (registry 15.2, object store 4.8, DNS 11.2) and 677.3 MiB together, which leaves 5466.7 MiB; why that is higher than the first time has not been looked into. `./jdub accept` measures one node only. To see three, stop your own cluster (`./jdub down`), then run `./jdub up --profile local-dev --name three` and `./jdub measure --settle --name three`; two clusters that run at once need different `JDUB_API_PORT` and `JDUB_REGISTRY_PORT` settings. The report keeps the idle table. The figures the stand-in runtime prints in tests are made up and are never shown here.
 
 ## If the cluster does not fit your computer
 

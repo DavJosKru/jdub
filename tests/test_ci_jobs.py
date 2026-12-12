@@ -50,7 +50,7 @@ class Bench:
             jobs.make - Make the context of a run.
             self.ctx.out.mkdir
         """
-        self.lab = support.Lab(parts=("vars", "pipelines"))
+        self.lab = support.Lab(parts=("vars", "pipelines", "bundles"))
         self.bin = self.lab.path / "bin"
         self.bin.mkdir()
         self.calls = self.lab.path / "calls"

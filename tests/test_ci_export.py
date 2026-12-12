@@ -7,10 +7,13 @@ from tests import support
 from jdub import JdubError
 from jdub.ci import export
 
-USED = ["definition", "code-rules", "yamllint", "checkov", "sbom-source", "tests", "shell-syntax", "shellcheck", "ruff", "gitleaks", "opengrep",
-        "grype-source", "neuvector", "nuclei", "gate"]
-REPORTS = ["yamllint", "checkov", "sbom-source", "opengrep", "grype-source", "neuvector", "nuclei"]
-IMAGES = ["neuvector"]     # the jobs that run only when a run asks for images
+LEGS = ["neuvector-k3s", "neuvector-registry", "neuvector-garage", "neuvector-coredns", "neuvector-system"]     # the scan of each image
+BUILD = ["build-image"]     # the job that makes JDUB's own image
+SCANS = ["image-secrets", "grype", "sbom", "image-unauthorized", "image-hardening", "neuvector-scan"]     # the jobs that scan that image: they take the archive of the job that made it
+USED = ["definition", "code-rules", "yamllint", "checkov", "sbom-source", *BUILD, "tests", "shell-syntax", "shellcheck", "ruff", "gitleaks", "opengrep",
+        "grype-source", *SCANS, *LEGS, "nuclei", "gate"]
+REPORTS = ["yamllint", "checkov", "sbom-source", *BUILD, "opengrep", "grype-source", *SCANS, *LEGS, "nuclei"]
+IMAGES = BUILD + SCANS + LEGS     # the jobs that run only when a run asks for images
 UNIT = ["definition", "code-rules", "yamllint", "checkov", "sbom-source", "tests", "shell-syntax", "shellcheck", "ruff"]
 
 
@@ -94,8 +97,8 @@ class CommittedTests(unittest.TestCase):
         """
         self.assertEqual(export.problems(support.repo_settings()), [])
 
-    def test_each_file_lists_the_fifteen_jobs_once_in_stage_order(self):
-        """The workflows and the GitLab file name the same jobs, and GitLab has the six stages that hold them.
+    def test_each_file_lists_the_jobs_once_in_stage_order(self):
+        """The workflows and the GitLab file name the same jobs; GitLab has the seven stages that hold them.
 
         Inputs:
             None.
@@ -111,7 +114,7 @@ class CommittedTests(unittest.TestCase):
             self.assertEqual(names(committed(forge)), USED, forge)
         gitlab = committed("gitlab")
         self.assertEqual(names(gitlab, 0), USED)
-        self.assertEqual(re.findall(r"^  - (.+)$", gitlab.split("stages:\n")[1].split("variables:")[0], re.M), ["compliance-check", "unit-test", "sca", "scan-image", "e2e", "gate"])
+        self.assertEqual(re.findall(r"^  - (.+)$", gitlab.split("stages:\n")[1].split("variables:")[0], re.M), ["compliance-check", "build", "unit-test", "sca", "scan-image", "e2e", "gate"])
 
     def test_every_action_a_workflow_uses_is_pinned_to_a_full_commit(self):
         """Each action is named by a full commit with its release in a comment, and no other is used.
@@ -190,11 +193,13 @@ class CommittedTests(unittest.TestCase):
         self.assertEqual(got["definition"], [])
         self.assertEqual(got["code-rules"], ["definition"])
         self.assertEqual(got["yamllint"], ["definition"])
+        self.assertEqual(got["build-image"], UNIT[:5])
         self.assertEqual(got["tests"], UNIT[:5])
         self.assertEqual(got["opengrep"], UNIT)
         self.assertEqual(got["grype-source"], UNIT)
-        self.assertEqual(got["neuvector"], UNIT + ["gitleaks", "opengrep", "grype-source"])
-        self.assertEqual(got["nuclei"], got["neuvector"], "nuclei does not wait for a job that is skipped unless images are asked for")
+        for leg in SCANS + LEGS:
+            self.assertEqual(got[leg], UNIT[:5] + BUILD + UNIT[5:] + ["gitleaks", "opengrep", "grype-source"], leg)
+        self.assertEqual(got["nuclei"], UNIT + ["gitleaks", "opengrep", "grype-source"], "nuclei does not wait for a job that is skipped unless images are asked for")
         self.assertEqual(got["gate"], USED[:-1])
 
     def test_the_gate_runs_after_a_failure_and_reads_the_reports_that_the_others_do_not(self):
@@ -218,7 +223,8 @@ class CommittedTests(unittest.TestCase):
         for name in USED[:-1]:
             other = "\n".join(block(text, name))
             self.assertNotIn("!cancelled()", other, name)
-            self.assertNotIn("download-artifact", other, name)
+            self.assertNotIn("pattern: job-*", other, name)
+            self.assertEqual("download-artifact" in other, name in SCANS, name)
         gitlab = committed("gitlab")
         self.assertEqual([name for name in USED if "  when: always" in block(gitlab, name, 0)], ["gate"])
 
@@ -273,25 +279,77 @@ class CommittedTests(unittest.TestCase):
             self.assertIn("  workflow_dispatch:\n    inputs:\n      image:\n        description: ", head, forge)
             self.assertIn("        type: boolean\n        default: true\n", head, forge)
             self.assertIn("  PIPELINE_IMAGES: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}\n", head, forge)
-            job = "\n".join(block(text, "neuvector")) + "\n"
-            self.assertIn("    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}\n", job, forge)
-            self.assertIn("    timeout-minutes: 120\n", job, forge)
-            self.assertNotIn("neuvector", needs(block(text, "nuclei")), forge)
-            self.assertIn("neuvector", needs(block(text, "gate")), forge)
+            for leg in IMAGES:
+                job = "\n".join(block(text, leg)) + "\n"
+                self.assertIn("    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}\n", job, (forge, leg))
+                self.assertIn("    timeout-minutes: 120\n", job, (forge, leg))
+                self.assertIn(f"        run: bash ci/run.sh job {leg} --image || test \"$?\" = 2\n", job, (forge, leg))
+                self.assertIn(f"          name: job-{leg}\n", job, (forge, leg))
+                self.assertNotIn(leg, needs(block(text, "nuclei")), (forge, leg))
+                self.assertIn(leg, needs(block(text, "gate")), (forge, leg))
             for name in USED:
                 if name not in IMAGES:
                     self.assertNotIn("inputs.image", "\n".join(block(text, name)), name)
                     self.assertIn("    timeout-minutes: 45\n", "\n".join(block(text, name)) + "\n", name)
         gitlab = committed("gitlab")
-        job = "\n".join(block(gitlab, "neuvector", 0)) + "\n"
-        self.assertIn('  rules:\n    - if: $PIPELINE_IMAGES == "true"\n', job)
-        self.assertIn("    - bash ci/run.sh job neuvector --image\n", job)
-        self.assertIn("  timeout: 120 minutes\n", job)
+        for leg in IMAGES:
+            job = "\n".join(block(gitlab, leg, 0)) + "\n"
+            self.assertIn('  rules:\n    - if: $PIPELINE_IMAGES == "true"\n', job, leg)
+            self.assertIn(f"    - bash ci/run.sh job {leg} --image\n", job, leg)
+            self.assertIn("  timeout: 120 minutes\n", job, leg)
         self.assertIn('variables:\n  PIPELINE_FORGE: gitlab\n  GIT_DEPTH: "0"\n  PIPELINE_IMAGES: "false"\n', gitlab)
         self.assertIn('    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES != "false"\n'
                       '      variables:\n        PIPELINE_IMAGES: "true"\n', gitlab)
         self.assertLess(gitlab.index('$CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES'), gitlab.index('    - if: $CI_COMMIT_BRANCH == "main"\n'))
         self.assertEqual([name for name in USED if "  rules:" in block(gitlab, name, 0)], IMAGES)
+
+    def test_the_image_travels_from_the_job_that_builds_it_to_the_jobs_that_scan_it(self):
+        """build-image keeps the image as an artifact, and the jobs that scan it take it before they start.
+
+        On GitHub and Gitea each job starts on a machine of its own, so the archive is an artifact of one day that the repository variable CI_IMAGE_ARCHIVE can leave out, and the
+        reports of build-image do not carry it. On GitLab the image stays in the engine of the runner: the variable is false until the project sets it, and the jobs that scan the
+        image take the artifacts of build-image, which hold the archive when it is on. The job for each image of the seed has no use for it.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            committed - Read the file of a forge as it is in the repository.
+            self.assertIn
+            block - Take the lines of one job out of a file.
+            self.assertNotIn
+            self.assertLess
+            USED.index
+            self.assertEqual
+        """
+        for forge in ("github", "gitea"):
+            text = committed(forge)
+            self.assertIn("\n  CI_IMAGE_ARCHIVE: ${{ vars.CI_IMAGE_ARCHIVE || 'true' }}\njobs:\n", text, forge)
+            build = "\n".join(block(text, "build-image")) + "\n"
+            self.assertIn("          name: job-build-image\n          path: |\n            ci-out\n            !ci-out/image.tar\n", build, forge)
+            self.assertIn("      - name: Keep bulk-build-image\n        if: always() && env.CI_IMAGE_ARCHIVE != 'false'\n", build, forge)
+            self.assertIn("          name: bulk-build-image\n          path: ci-out/image.tar\n          compression-level: 0\n          retention-days: 1\n", build, forge)
+            self.assertNotIn("download-artifact", build, forge)
+            for name in USED:
+                job = "\n".join(block(text, name)) + "\n"
+                if name in SCANS:
+                    self.assertIn("      - name: Get the image of build-image\n        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'\n"
+                                  "        continue-on-error: true\n", job, (forge, name))
+                    self.assertIn("        with:\n          name: bulk-build-image\n          path: ci-out\n", job, (forge, name))
+                    self.assertLess(job.index("Get the image of build-image"), job.index(f"Run {name}"), (forge, name))
+                if name not in SCANS + BUILD:
+                    self.assertNotIn("bulk-build-image", job, (forge, name))
+        gitlab = committed("gitlab")
+        self.assertIn('  PIPELINE_IMAGES: "false"\n  CI_IMAGE_ARCHIVE: "false"\n', gitlab)
+        for name in USED:
+            job = "\n".join(block(gitlab, name, 0)) + "\n"
+            taken = "    - {job: build-image, optional: true}\n" in job
+            held = "    - {job: build-image, artifacts: false, optional: true}\n" in job
+            if USED.index(name) <= USED.index("build-image"):
+                self.assertEqual((taken, held), (False, False), name)
+            else:
+                self.assertEqual((taken, held), (True, False) if name in SCANS + ["gate"] else (False, True), name)
 
     def test_only_the_job_that_reads_the_whole_history_gets_all_of_it(self):
         """Only gitleaks, which reads every commit, gets the full history in a workflow.
@@ -327,7 +385,7 @@ class CommittedTests(unittest.TestCase):
         for name in USED:
             job = "\n".join(block(committed("github"), name))
             self.assertIn(f"      - name: Keep job-{name}\n        if: always()\n", job + "\n", name)
-            self.assertIn(f"          name: job-{name}\n          path: ci-out\n", job + "\n", name)
+            self.assertIn(f"          name: job-{name}\n          path: " + ("|\n            ci-out\n            !ci-out/image.tar\n" if name in BUILD else "ci-out\n"), job + "\n", name)
             self.assertIn("  artifacts:\n    when: always\n    paths:\n      - ci-out/\n", "\n".join(block(committed("gitlab"), name, 0)) + "\n", name)
 
     def test_the_jobs_run_where_the_variable_says_or_on_the_machines_of_the_forge(self):
@@ -379,7 +437,7 @@ class LabTests(unittest.TestCase):
             support.Lab - One test's world: a temporary folder holding a copy of the repository files the test needs, and settings that point inside it.
             self.addCleanup
         """
-        self.lab = support.Lab(parts=("vars", "pipelines"))
+        self.lab = support.Lab(parts=("vars", "pipelines", "bundles"))
         self.addCleanup(self.lab.close)
         self.lines: List[str] = []
 
@@ -487,25 +545,30 @@ class LabTests(unittest.TestCase):
             Nothing.
         Calls:
             self.assertIn
-            export.render - Make the text of one forge's file from the definition.
+            re.subn
             self.assertEqual
+            export.render - Make the text of one forge's file from the definition.
             names - List the jobs of a file, in the order they are written.
             self.assertNotIn
         """
         path = self.lab.root / "pipelines" / "definition.yaml"
         old = "mode: report, when: image"
         self.assertIn(old, path.read_text(encoding="utf-8"))
-        path.write_text(path.read_text(encoding="utf-8").replace(old, "mode: off, when: image"), encoding="utf-8")
+        text = path.read_text(encoding="utf-8").replace(old, "mode: off, when: image")
+        for name, stage in [(name, "build" if name in BUILD else "scan-image") for name in BUILD + SCANS]:
+            text, found = re.subn(rf"^  {name}: \{{use: true, .*\}}$", f'  {name}: {{use: false, stage: {stage}, reason: "off for this test"}}', text, flags=re.M)
+            self.assertEqual(found, 1, name)
+        path.write_text(text, encoding="utf-8")
         without = [name for name in USED if name not in IMAGES]
         for forge in ("github", "gitea"):
             text = export.render(self.lab.cfg, forge)
             self.assertEqual(names(text), without, forge)
-            for word in ("inputs", "PIPELINE_IMAGES", "neuvector", "timeout-minutes: 120"):
+            for word in ("inputs", "PIPELINE_IMAGES", "neuvector", "timeout-minutes: 120", "CI_IMAGE_ARCHIVE", "bulk-build-image", "image.tar"):
                 self.assertNotIn(word, text, (forge, word))
             self.assertIn("  workflow_dispatch:\npermissions:", text)
         gitlab = export.render(self.lab.cfg, "gitlab")
         self.assertEqual(names(gitlab, 0), without)
-        for word in ("PIPELINE_IMAGES", "neuvector", "scan-image", "timeout: 120 minutes"):
+        for word in ("PIPELINE_IMAGES", "neuvector", "scan-image", "timeout: 120 minutes", "CI_IMAGE_ARCHIVE", "image.tar"):
             self.assertNotIn(word, gitlab, word)
 
     def test_a_job_the_definition_turns_off_is_left_out_of_every_file(self):

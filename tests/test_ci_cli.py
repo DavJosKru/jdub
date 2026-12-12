@@ -6,9 +6,14 @@ from typing import List
 from unittest import mock
 
 from tests import support
+from jdub.ci import cli as ci
 
 USED = ["definition", "code-rules", "yamllint", "checkov", "sbom-source", "tests", "shell-syntax", "shellcheck", "ruff", "gitleaks", "opengrep",
         "grype-source", "nuclei", "gate"]
+LEGS = ["neuvector-k3s", "neuvector-registry", "neuvector-garage", "neuvector-coredns", "neuvector-system"]
+BUILD = ["build-image"]     # the job that makes JDUB's own image, which a run that asks for images adds
+SCANS = ["image-secrets", "grype", "sbom", "image-unauthorized", "image-hardening", "neuvector-scan"]     # the jobs that scan that image
+ASKED = USED[:5] + BUILD + USED[5:12] + SCANS + LEGS + USED[12:]     # the jobs of a run that asks for images
 
 
 def table_rows(out: str) -> List[List[str]]:
@@ -43,7 +48,7 @@ class CiCommandTests(unittest.TestCase):
             support.Lab - One test's world: a temporary folder holding a copy of the repository files the test needs, and settings that point inside it.
             self.addCleanup
         """
-        self.lab = support.Lab(parts=("vars", "pipelines"))
+        self.lab = support.Lab(parts=("vars", "pipelines", "bundles"))
         self.addCleanup(self.lab.close)
 
     def test_list_shows_the_jobs_that_run_with_their_stage_mode_and_tools(self):
@@ -90,9 +95,10 @@ class CiCommandTests(unittest.TestCase):
         self.assertNotIn("gitleaks", [row[0] for row in rows])
 
     def test_list_names_the_jobs_that_wait_for_images_and_image_puts_them_in_the_table(self):
-        """A note under the table names neuvector, and --image adds it to the table.
+        """A note under the table names the jobs of the images, and --image adds them to the table.
 
-        Under the table one line names neuvector; with --image it is a row in the stage of the scans, and the environment can make it a gate job.
+        Under the table one line names them and another says that neuvector runs all of them; with --image each is a row in the stage of the scans, and the environment can make
+        them gate jobs, all at once by the name of the group or one by one.
 
         Inputs:
             None.
@@ -107,19 +113,26 @@ class CiCommandTests(unittest.TestCase):
         """
         code, out, err = self.lab.cli("ci", "list")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("jobs that run only when a run asks for images (--image; Docker and a network are needed): neuvector", out.splitlines())
+        self.assertIn(f"jobs that run only when a run asks for images (--image; Docker and a network are needed): {', '.join(BUILD + SCANS + LEGS)}", out.splitlines())
+        self.assertIn(f"neuvector: one job for each image ({', '.join(LEGS)}); jdub ci job neuvector --image runs all of them in one go", out.splitlines())
         code, out, err = self.lab.cli("ci", "list", "--image")
         rows = table_rows(out)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual([row[0] for row in rows[1:]], USED[:12] + ["neuvector"] + USED[12:])
-        self.assertIn(["neuvector", "scan-image", "report", "-"], rows)
+        self.assertEqual([row[0] for row in rows[1:]], ASKED)
+        for leg in LEGS + ["neuvector-scan"]:
+            self.assertIn([leg, "scan-image", "report", "-"], rows)
+        self.assertIn(["build-image", "build", "report", "-"], rows)
+        self.assertIn(["grype", "scan-image", "report", "grype"], rows)
+        self.assertIn(["sbom", "scan-image", "report", "syft"], rows)
+        self.assertIn(["image-secrets", "scan-image", "report", "gitleaks"], rows)
         self.assertNotIn("only when a run asks for images", out)
-        code, out, err = self.lab.cli("ci", "list", "--image", PIPELINE_MODE_NEUVECTOR="gate")
+        code, out, err = self.lab.cli("ci", "list", "--image", PIPELINE_MODE_NEUVECTOR="gate", PIPELINE_MODE_NEUVECTOR_GARAGE="report")
         self.assertEqual(code, 0, err)
-        self.assertIn(["neuvector", "scan-image", "gate", "-"], table_rows(out))
+        modes = {row[0]: row[2] for row in table_rows(out)}
+        self.assertEqual({leg: modes[leg] for leg in LEGS}, {**{leg: "gate" for leg in LEGS}, "neuvector-garage": "report"})
 
     def test_a_job_that_waits_for_images_is_refused_without_the_flag_and_the_message_says_how_to_ask(self):
-        """jdub ci job neuvector explains what to add, and starts nothing.
+        """jdub ci job neuvector, and the job of one image, explain what to add, and start nothing.
 
         Inputs:
             None.
@@ -131,13 +144,44 @@ class CiCommandTests(unittest.TestCase):
             self.assertIn
             self.assertFalse
         """
-        code, out, err = self.lab.cli("ci", "job", "neuvector")
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("the job neuvector runs only when a run asks for images: jdub ci job neuvector --image", err)
+        for name in ("neuvector", "neuvector-k3s"):
+            code, out, err = self.lab.cli("ci", "job", name)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(f"the job {name} runs only when a run asks for images: jdub ci job {name} --image", err)
+            self.assertFalse((self.lab.root / "ci-out").exists())
+
+    def test_a_job_of_one_image_and_the_job_of_all_are_found_by_name_and_a_job_that_is_off_says_so(self):
+        """With --image the job of one image and the job of all of them are found by name.
+
+        Turned off, each says that it is off, and not that images must be asked for.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            ci.find - Find a job that runs, or say why it does not.
+            self.assertEqual
+            self.lab.cli - Run one jdub command in this process, as the command line would, and give what came of it.
+            self.assertIn
+            self.assertNotIn
+            self.assertFalse
+        """
+        asked = {"PIPELINE_IMAGES": "true"}
+        one = ci.find(self.lab.cfg, {**asked, "PIPELINE_MODE_NEUVECTOR": "gate"}, "neuvector-garage")
+        self.assertEqual((one.name, one.leg, one.mode), ("neuvector-garage", "garage", "gate"))
+        every = ci.find(self.lab.cfg, asked, "neuvector")
+        self.assertEqual((every.name, every.mode, every.command), ("neuvector", "report", "bash ci/run.sh job neuvector"))
+        for name, off in (("neuvector-garage", "PIPELINE_MODE_NEUVECTOR_GARAGE"), ("neuvector", "PIPELINE_MODE_NEUVECTOR")):
+            code, out, err = self.lab.cli("ci", "job", name, "--image", **{off: "off"})
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(f"the job {name} is off for this run: pipelines/definition.yaml or ", err)
+            self.assertIn(off, err)
+            self.assertNotIn("runs only when a run asks for images", err)
         self.assertFalse((self.lab.root / "ci-out").exists())
 
     def test_list_all_adds_the_jobs_jdub_does_not_run_and_the_reason_for_each(self):
-        """The twenty-seven other jobs of the shared file follow, each with the reason the definition gives.
+        """The twenty-two other jobs of the shared file follow, each with the reason the definition gives.
 
         Inputs:
             None.
@@ -153,9 +197,9 @@ class CiCommandTests(unittest.TestCase):
         lines = out.splitlines()
         self.assertEqual((code, err), (0, ""))
         later = lines[lines.index("jobs of the shared pipeline that JDUB does not run, and why:") + 1:]
-        self.assertEqual(len(later), 27)
+        self.assertEqual(len(later), 20)
         self.assertTrue(all(line.startswith("  ") and ": " in line for line in later))
-        self.assertIn("  hadolint: JDUB has no Dockerfile", "\n".join(later))
+        self.assertIn("  hadolint: it lints Dockerfiles", "\n".join(later))
 
     def test_a_job_that_is_off_is_refused_with_its_reason_and_an_unknown_one_with_the_list(self):
         """The first message carries the reason from the definition and the second lists the jobs that run.
@@ -174,7 +218,7 @@ class CiCommandTests(unittest.TestCase):
         """
         code, out, err = self.lab.cli("ci", "job", "hadolint")
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("the job hadolint does not run here: JDUB has no Dockerfile", err)
+        self.assertIn("the job hadolint does not run here: it lints Dockerfiles", err)
         code, out, err = self.lab.cli("ci", "job", "nothing")
         self.assertEqual(code, 1)
         self.assertIn("there is no job called nothing; the jobs that run are definition, code-rules,", err)
@@ -321,6 +365,38 @@ class CiCommandTests(unittest.TestCase):
         self.lab.cli("ci", "export")
         code, out, err = self.lab.cli("ci", "check")
         self.assertEqual(code, 0, out + err)
+
+    def test_an_image_added_to_the_lock_gets_its_job_when_the_files_are_written_again(self):
+        """The check fails when the lock has an image that the forge files have no job for.
+
+        It passes once the files are written again.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            self.lab.cli - Run one jdub command in this process, as the command line would, and give what came of it.
+            self.assertEqual
+            json.loads - parses JSON text
+            json.dumps - writes JSON text
+            self.assertIn
+            self.assertNotIn
+        """
+        self.lab.cli("ci", "export")
+        self.assertEqual(self.lab.cli("ci", "check")[0], 0)
+        path = self.lab.root / "bundles" / "lock.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["images"]["nginx"] = data["images"]["coredns"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        code, out, err = self.lab.cli("ci", "check")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(".github/workflows/pipeline.yml is not what the definition makes: ./ci/run.sh export github writes it again", out)
+        pipeline = self.lab.root / ".github" / "workflows" / "pipeline.yml"
+        self.assertNotIn("neuvector-nginx", pipeline.read_text(encoding="utf-8"))
+        self.assertEqual(self.lab.cli("ci", "export")[0], 0)
+        self.assertEqual(self.lab.cli("ci", "check")[0], 0)
+        self.assertIn("  neuvector-nginx:\n", pipeline.read_text(encoding="utf-8"))
 
     def test_the_programs_of_the_lock_files_are_not_fetched_on_a_computer_they_are_not_built_for(self):
         """On another kind of computer the tools action stops with exit code 127 and says what to do instead.

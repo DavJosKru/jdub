@@ -37,7 +37,7 @@ JDUB's own pipeline checks JDUB with these free programs, and a release carries 
 | `yamllint` | Checks YAML files | GPL-3.0-or-later |
 | `kubeconform` | Checks Kubernetes manifests against the schemas of the Kubernetes API. It has no job yet, because JDUB has no manifest | Apache-2.0 |
 | `conftest` | Checks files against policies written in Rego. It has no job yet | Apache-2.0 |
-| `ssg-rhel9` | The STIG content (SCAP) for Red Hat 9 that OpenSCAP checks an image against. It has no job yet, because JDUB builds no image | BSD-3-Clause |
+| `ssg-rhel9` | The STIG content (SCAP) for Red Hat 9 that OpenSCAP checks an image against. It has no job yet: the job that checks JDUB's own image against it is not written | BSD-3-Clause |
 | `pyyaml` | Reads YAML, for Checkov | MIT |
 
 One scanner is not in that list, because a release does not carry it. It is a container image, which the pipeline's scan of the images pulls when it runs, and it needs Docker:

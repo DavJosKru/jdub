@@ -211,11 +211,11 @@ class Shape(unittest.TestCase):
         self.assertIn("bash ci/run.sh pipeline", self.text)
         self.assertTrue((support.REPO / "ci" / "run.sh").is_file())
 
-    def test_the_scan_of_the_images_is_a_job_of_its_own_and_a_tag_makes_the_scan_a_gate(self):
-        """A job of its own scans the images, and a tag makes the scan a gate.
+    def test_the_scan_of_the_images_is_a_job_for_each_image_and_a_tag_makes_the_scans_a_gate(self):
+        """A job for each image scans it, and a tag makes the scans a gate.
 
-        The images the release carries are scanned beside the judge, and nothing is built before the scan is over. The judge runs the pipeline as the forge file does, a tagged run
-        needs the scan to finish, and what it found is kept in an artifact of its own.
+        The images the release carries are scanned beside the judge, each by a job of its own, and nothing is built before the scans are over. The judge runs the pipeline as the
+        forge file does, a tagged run needs every scan to finish, and what each found is kept in an artifact of its own. The list of images in the file is the one of the lock.
 
         Inputs:
             None.
@@ -224,27 +224,32 @@ class Shape(unittest.TestCase):
         Calls:
             self.job - Take the lines of one job.
             self.assertIn
+            table.images - Name the images JDUB uses: the ones bundles/lock.json pins, and the system images of k3s.
+            support.repo_settings - Read the settings of the repository itself, with no environment variable and no home folder.
             self.assertNotIn
             self.assertEqual
             needs - Read the jobs a GitHub or Gitea job waits for.
             table.load - Read the shared pipeline file and JDUB's definition of which jobs it uses.
-            support.repo_settings - Read the settings of the repository itself, with no environment variable and no home folder.
             table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         """
         scan = "\n".join(self.job("neuvector"))
-        self.assertIn('run: bash ci/run.sh job neuvector --image || test "$?" = 2', scan)
+        self.assertIn('run: bash ci/run.sh job "neuvector-$IMAGE" --image || test "$?" = 2', scan)
+        self.assertIn("IMAGE: ${{ matrix.image }}", scan)
         self.assertIn("PIPELINE_MODE_NEUVECTOR: ${{ github.ref_type == 'tag' && 'gate' || 'report' }}", scan)
-        self.assertIn("name: neuvector\n          path: ci-out", scan)
+        self.assertIn("name: neuvector-${{ matrix.image }}\n          path: ci-out", scan)
+        self.assertIn("      fail-fast: false\n", scan)
+        self.assertIn(f"        image: [{', '.join(table.images(support.repo_settings()))}]\n", scan)
         self.assertNotIn("--image", "\n".join(self.job("judge")))
         self.assertIn("run: bash ci/run.sh pipeline\n", "\n".join(self.job("judge")) + "\n")
         for name in ("seed", "tools"):
             self.assertEqual(needs(self.job(name)), ["judge", "neuvector"], name)
         pipe = table.load(support.repo_settings())
-        job = next(one for one in pipe.jobs if one.name == "neuvector")
-        self.assertEqual((job.when, job.mode), ("image", "report"))
-        self.assertIn("ci-out/neuvector.json", job.artifacts)
+        legs = [one for one in pipe.jobs if one.group == "neuvector"]
+        self.assertEqual([one.name for one in legs], [f"neuvector-{image}" for image in table.images(support.repo_settings())])
+        self.assertEqual({(one.when, one.mode) for one in legs}, {("image", "report")})
+        self.assertEqual(legs[0].artifacts, ("ci-out/neuvector-k3s.json", "ci-out/neuvector/"))
         asked = {"PIPELINE_IMAGES": "true", "PIPELINE_MODE_NEUVECTOR": "gate"}
-        self.assertEqual(next(one.mode for one in table.chosen(pipe, asked) if one.name == "neuvector"), "gate")
+        self.assertEqual({one.name: one.mode for one in table.chosen(pipe, asked) if one.group}, {one.name: "gate" for one in legs})
 
     def test_the_jobs_run_where_the_pipeline_runs(self):
         """The same choice of machine, so that one repository variable moves both.

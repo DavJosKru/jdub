@@ -1,0 +1,9 @@
+# What the toolbox image does not need from the folder of the repository: what Git keeps, what a run writes, and what Python makes.
+.git
+ci-out
+seed-out
+.jdub
+.venv
+.ruff_cache
+**/__pycache__
+*.pyc

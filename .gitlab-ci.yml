@@ -3,7 +3,7 @@
 # Guide: docs/dev/PIPELINES.md
 # It needs a runner that carries the tag jdub, with bash, git and Python 3 (with venv) on it; a shell-executor runner on a machine of yours works.
 # A job that reports (mode report) may end with exit code 2, which means it found problems: the run goes on and the gate decides.
-# A job that scans images (neuvector) runs on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and is not in a merge request. The variable CI_SCAN_IMAGES set to false leaves it out of main.
+# The jobs that build and scan images (build-image, image-secrets, grype, sbom, neuvector-scan, image-hardening and image-unauthorized for JDUB's own image, neuvector-IMAGE for each image JDUB uses) run on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and are not in a merge request. The variable CI_SCAN_IMAGES set to false leaves them out of main. The image stays in the engine of the runner that built it, so one runner has to take them all; the variable CI_IMAGE_ARCHIVE set to true (a CI/CD variable of the project) saves it as ci-out/image.tar, which the jobs that scan it take from build-image, if the limit of your artifacts allows.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -14,6 +14,7 @@ workflow:
     - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/
 stages:
   - compliance-check
+  - build
   - unit-test
   - sca
   - scan-image
@@ -23,6 +24,7 @@ variables:
   PIPELINE_FORGE: gitlab
   GIT_DEPTH: "0"
   PIPELINE_IMAGES: "false"
+  CI_IMAGE_ARCHIVE: "false"
 definition:
   stage: .pre
   tags: [jdub]
@@ -92,6 +94,27 @@ sbom-source:
     paths:
       - ci-out/
     expire_in: 30 days
+build-image:
+  stage: build
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job build-image --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
 tests:
   stage: unit-test
   tags: [jdub]
@@ -102,6 +125,7 @@ tests:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
   script:
     - bash ci/run.sh job tests
   artifacts:
@@ -119,6 +143,7 @@ shell-syntax:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
   script:
     - bash ci/run.sh job shell-syntax
   artifacts:
@@ -136,6 +161,7 @@ shellcheck:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
   script:
     - bash ci/run.sh job shellcheck
   artifacts:
@@ -153,6 +179,7 @@ ruff:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
   script:
     - bash ci/run.sh job ruff
   artifacts:
@@ -170,6 +197,7 @@ gitleaks:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
     - {job: tests, artifacts: false, optional: true}
     - {job: shell-syntax, artifacts: false, optional: true}
     - {job: shellcheck, artifacts: false, optional: true}
@@ -191,6 +219,7 @@ opengrep:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
     - {job: tests, artifacts: false, optional: true}
     - {job: shell-syntax, artifacts: false, optional: true}
     - {job: shellcheck, artifacts: false, optional: true}
@@ -214,6 +243,7 @@ grype-source:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
     - {job: tests, artifacts: false, optional: true}
     - {job: shell-syntax, artifacts: false, optional: true}
     - {job: shellcheck, artifacts: false, optional: true}
@@ -227,7 +257,7 @@ grype-source:
     paths:
       - ci-out/
     expire_in: 30 days
-neuvector:
+image-secrets:
   stage: scan-image
   tags: [jdub]
   timeout: 120 minutes
@@ -239,6 +269,7 @@ neuvector:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
     - {job: tests, artifacts: false, optional: true}
     - {job: shell-syntax, artifacts: false, optional: true}
     - {job: shellcheck, artifacts: false, optional: true}
@@ -247,7 +278,297 @@ neuvector:
     - {job: opengrep, artifacts: false, optional: true}
     - {job: grype-source, artifacts: false, optional: true}
   script:
-    - bash ci/run.sh job neuvector --image
+    - bash ci/run.sh job image-secrets --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+grype:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job grype --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+sbom:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job sbom --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+image-unauthorized:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job image-unauthorized --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+image-hardening:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job image-hardening --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-scan:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-scan --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-k3s:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-k3s --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-registry:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-registry --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-garage:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-garage --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-coredns:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-coredns --image
+  allow_failure:
+    exit_codes: 2
+  artifacts:
+    when: always
+    paths:
+      - ci-out/
+    expire_in: 30 days
+neuvector-system:
+  stage: scan-image
+  tags: [jdub]
+  timeout: 120 minutes
+  rules:
+    - if: $PIPELINE_IMAGES == "true"
+  needs:
+    - {job: definition, artifacts: false, optional: true}
+    - {job: code-rules, artifacts: false, optional: true}
+    - {job: yamllint, artifacts: false, optional: true}
+    - {job: checkov, artifacts: false, optional: true}
+    - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
+    - {job: tests, artifacts: false, optional: true}
+    - {job: shell-syntax, artifacts: false, optional: true}
+    - {job: shellcheck, artifacts: false, optional: true}
+    - {job: ruff, artifacts: false, optional: true}
+    - {job: gitleaks, artifacts: false, optional: true}
+    - {job: opengrep, artifacts: false, optional: true}
+    - {job: grype-source, artifacts: false, optional: true}
+  script:
+    - bash ci/run.sh job neuvector-system --image
   allow_failure:
     exit_codes: 2
   artifacts:
@@ -265,6 +586,7 @@ nuclei:
     - {job: yamllint, artifacts: false, optional: true}
     - {job: checkov, artifacts: false, optional: true}
     - {job: sbom-source, artifacts: false, optional: true}
+    - {job: build-image, artifacts: false, optional: true}
     - {job: tests, artifacts: false, optional: true}
     - {job: shell-syntax, artifacts: false, optional: true}
     - {job: shellcheck, artifacts: false, optional: true}
@@ -272,7 +594,17 @@ nuclei:
     - {job: gitleaks, artifacts: false, optional: true}
     - {job: opengrep, artifacts: false, optional: true}
     - {job: grype-source, artifacts: false, optional: true}
-    - {job: neuvector, artifacts: false, optional: true}
+    - {job: image-secrets, artifacts: false, optional: true}
+    - {job: grype, artifacts: false, optional: true}
+    - {job: sbom, artifacts: false, optional: true}
+    - {job: image-unauthorized, artifacts: false, optional: true}
+    - {job: image-hardening, artifacts: false, optional: true}
+    - {job: neuvector-scan, artifacts: false, optional: true}
+    - {job: neuvector-k3s, artifacts: false, optional: true}
+    - {job: neuvector-registry, artifacts: false, optional: true}
+    - {job: neuvector-garage, artifacts: false, optional: true}
+    - {job: neuvector-coredns, artifacts: false, optional: true}
+    - {job: neuvector-system, artifacts: false, optional: true}
   script:
     - bash ci/run.sh job nuclei
   allow_failure:
@@ -292,6 +624,7 @@ gate:
     - {job: yamllint, optional: true}
     - {job: checkov, optional: true}
     - {job: sbom-source, optional: true}
+    - {job: build-image, optional: true}
     - {job: tests, optional: true}
     - {job: shell-syntax, optional: true}
     - {job: shellcheck, optional: true}
@@ -299,7 +632,17 @@ gate:
     - {job: gitleaks, optional: true}
     - {job: opengrep, optional: true}
     - {job: grype-source, optional: true}
-    - {job: neuvector, optional: true}
+    - {job: image-secrets, optional: true}
+    - {job: grype, optional: true}
+    - {job: sbom, optional: true}
+    - {job: image-unauthorized, optional: true}
+    - {job: image-hardening, optional: true}
+    - {job: neuvector-scan, optional: true}
+    - {job: neuvector-k3s, optional: true}
+    - {job: neuvector-registry, optional: true}
+    - {job: neuvector-garage, optional: true}
+    - {job: neuvector-coredns, optional: true}
+    - {job: neuvector-system, optional: true}
     - {job: nuclei, optional: true}
   when: always
   script:

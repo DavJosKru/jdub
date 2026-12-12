@@ -1,0 +1,42 @@
+# The toolbox: JDUB's own image. It carries the `jdub` program, the programs that its jobs start (vars/host-programs.env) and the scanners and checkers of the lock files
+# (vars/tools.lock, vars/tools-python.lock), so that a pipeline and a computer with no internet run the same programs. The pipeline builds it with the job build-image and scans it
+# with the same jobs as SAM's pipeline scans SAM's image (docs/dev/PIPELINES.md, "The image of JDUB").
+#
+# It is a skeleton (decision 15 of docs/dev/EVALUATION.md): OpenTofu, Terragrunt, Helm, Flux and the other tools of the platform come with the milestones that need them. It has been
+# written and tested with a stand-in for Docker only; the first real build is ./ci/run.sh job build-image --image, and its log says which packages were taken.
+#
+# Build it from the folder of the repository:   docker build -f image/Containerfile -t jdub-toolbox:ci .
+ARG BASE=registry.access.redhat.com/ubi9/ubi-minimal:latest
+ARG DOCKER_CLI=docker.io/library/docker:cli
+
+# The Docker client comes from the image of Docker's own, so that no repository of packages has to be added. The engine is the host's: the wrapper hands over its socket.
+FROM ${DOCKER_CLI} AS docker-cli
+
+FROM ${BASE}
+# The programs of the list, by the package manager this base has (apt, dnf or apk), and a Python of 3.10 or newer: Red Hat's python3 is 3.9, so the list's python3 is replaced.
+# docker comes from the stage above; podman and gh are for a person's computer, not for this image.
+COPY vars/host-programs.env /tmp/host-programs.env
+COPY image/install-programs.sh /tmp/install-programs.sh
+RUN SKIP="docker podman gh" PYTHON_DNF="python3.12 python3.12-pip" EXTRA="ca-certificates" bash /tmp/install-programs.sh /tmp/host-programs.env \
+    && rm -f /tmp/install-programs.sh /tmp/host-programs.env
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+RUN docker --version
+
+# The image runs as a user with no rights and needs no program that runs with the rights of its owner, so the setuid and setgid bits that packages put on a few programs are taken off
+# (image-hardening reports the ones that are left). Where there is no find, nothing is taken off, and the job says which files have the bits.
+RUN find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod a-s {} + || echo "no find here: the setuid bits stay, and image-hardening lists them"
+
+# One user with no rights, whose number a container can be run as; the program in /opt/jdub, the tools in /opt/jdub-tools (CI_HOME), the work in /work.
+RUN echo 'jdub:x:10001:10001:JDUB:/home/jdub:/bin/bash' >> /etc/passwd && echo 'jdub:x:10001:' >> /etc/group \
+    && mkdir -p /home/jdub /opt/jdub /opt/jdub-tools /work && chown -R 10001:10001 /home/jdub /opt/jdub /opt/jdub-tools /work
+COPY --chown=10001:10001 . /opt/jdub
+ENV HOME=/home/jdub JDUB_STATE_DIR=/home/jdub/.jdub CI_HOME=/opt/jdub-tools PATH=/opt/jdub-tools/venv/bin:/opt/jdub-tools/bin:/usr/local/bin:/usr/bin:/bin
+USER 10001
+WORKDIR /work
+
+# Every program of the lock files, each checked against its hash. The Python tools get their own environment in /opt/jdub-tools/venv.
+RUN /opt/jdub/jdub tools install
+
+LABEL org.opencontainers.image.title="jdub-toolbox" org.opencontainers.image.description="JDUB, the programs its jobs start, and its scanners" \
+      org.opencontainers.image.licenses="Apache-2.0"
+ENTRYPOINT ["/opt/jdub/jdub"]

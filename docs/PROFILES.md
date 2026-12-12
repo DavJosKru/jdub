@@ -23,7 +23,7 @@ The names `A`, `A1` and `A3` of the first version still work: `A` and `A1` mean 
 
 ### How `local-dev` starts
 
-A new cluster of three starts one node at a time: the first node makes the cluster, and `up` waits until it is ready before it starts the second, and then the third. etcd's own guide says to add one member at a time and to check it before the next. A start of all three together failed on one laptop on 4 December 2026: the first node's etcd timed out and the node stopped. Starting in turn is the change made for that, and it has not been tried on that laptop yet. A cluster that already exists is started all at once, because a three-member etcd needs two of its members to answer.
+A new cluster of three starts one node at a time: the first node makes the cluster, and `up` waits until it is ready before it starts the second, and then the third. etcd's own guide says to add one member at a time and to check it before the next. A start of all three together failed on one laptop on 4 December 2026: the first node's etcd timed out and the node stopped. Starting in turn is the change made for that, and on 11 December 2026 the acceptance run on that laptop started three nodes this way and had them ready after 72 seconds. A cluster that already exists is started all at once, because a three-member etcd needs two of its members to answer.
 
 If a node does stop, `up` says so at once, shows the last lines of the node that stopped and of the others, leaves everything as it is, and names the command that clears it: `./jdub destroy --purge`. [Troubleshooting](TROUBLESHOOTING.md) has the row for it.
 

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)
+        description: Also run the jobs that build and scan images, JDUB's own and the ones a release carries (they need Docker and a network, and take a while)
         type: boolean
         default: true
 permissions:
@@ -20,11 +20,12 @@ concurrency:
 env:
   PIPELINE_FORGE: github
   PIPELINE_IMAGES: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+  CI_IMAGE_ARCHIVE: ${{ vars.CI_IMAGE_ARCHIVE || 'true' }}
 jobs:
   # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example
   # ["self-hosted","linux","x64"]; the square brackets may be left out) for a runner of your own. A job that reports (mode report) may end with
   # exit code 2, which means it found problems: the step passes, the run goes on and the gate decides. Each job keeps ci-out as its artifact.
-  # A job that scans images (neuvector) is in every run. It runs on a push to main and in a run started by hand with the box image ticked (it is ticked from the start), and is skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves it out of a push. The release workflow runs it as a job of its own.
+  # The jobs that build and scan images are in every run: build-image makes JDUB's own image (the toolbox) and image-secrets, grype, sbom, neuvector-scan, image-hardening and image-unauthorized scan it, as SAM's pipeline does for SAM's; neuvector-IMAGE scans each image JDUB uses, one job for each. They run on a push to main and in a run started by hand with the box image ticked (it is ticked from the start), and are skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves them out of a push. The jobs run on machines that start empty, so the image travels from build-image to the jobs that scan it as the artifact bulk-build-image (one day); the repository variable CI_IMAGE_ARCHIVE set to false leaves it out, for a runner of your own that takes all the jobs and keeps the image in its engine. The release workflow runs them as jobs of its own.
   definition:
     name: definition
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
@@ -123,6 +124,38 @@ jobs:
           name: job-sbom-source
           path: ci-out
           retention-days: 30
+          if-no-files-found: ignore
+  build-image:
+    name: build-image
+    needs: [definition, code-rules, yamllint, checkov, sbom-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run build-image
+        run: bash ci/run.sh job build-image --image || test "$?" = 2
+      - name: Keep job-build-image
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-build-image
+          path: |
+            ci-out
+            !ci-out/image.tar
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Keep bulk-build-image
+        if: always() && env.CI_IMAGE_ARCHIVE != 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out/image.tar
+          compression-level: 0
+          retention-days: 1
           if-no-files-found: ignore
   tests:
     name: tests
@@ -265,9 +298,9 @@ jobs:
           path: ci-out
           retention-days: 30
           if-no-files-found: ignore
-  neuvector:
-    name: neuvector
-    needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+  image-secrets:
+    name: image-secrets
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 120
@@ -276,13 +309,265 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run neuvector
-        run: bash ci/run.sh job neuvector --image || test "$?" = 2
-      - name: Keep job-neuvector
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run image-secrets
+        run: bash ci/run.sh job image-secrets --image || test "$?" = 2
+      - name: Keep job-image-secrets
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: job-neuvector
+          name: job-image-secrets
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  grype:
+    name: grype
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run grype
+        run: bash ci/run.sh job grype --image || test "$?" = 2
+      - name: Keep job-grype
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-grype
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  sbom:
+    name: sbom
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run sbom
+        run: bash ci/run.sh job sbom --image || test "$?" = 2
+      - name: Keep job-sbom
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-sbom
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  image-unauthorized:
+    name: image-unauthorized
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run image-unauthorized
+        run: bash ci/run.sh job image-unauthorized --image || test "$?" = 2
+      - name: Keep job-image-unauthorized
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-image-unauthorized
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  image-hardening:
+    name: image-hardening
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run image-hardening
+        run: bash ci/run.sh job image-hardening --image || test "$?" = 2
+      - name: Keep job-image-hardening
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-image-hardening
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-scan:
+    name: neuvector-scan
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the image of build-image
+        if: needs.build-image.result != 'skipped' && env.CI_IMAGE_ARCHIVE != 'false'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bulk-build-image
+          path: ci-out
+      - name: Run neuvector-scan
+        run: bash ci/run.sh job neuvector-scan --image || test "$?" = 2
+      - name: Keep job-neuvector-scan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-scan
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-k3s:
+    name: neuvector-k3s
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector-k3s
+        run: bash ci/run.sh job neuvector-k3s --image || test "$?" = 2
+      - name: Keep job-neuvector-k3s
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-k3s
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-registry:
+    name: neuvector-registry
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector-registry
+        run: bash ci/run.sh job neuvector-registry --image || test "$?" = 2
+      - name: Keep job-neuvector-registry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-registry
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-garage:
+    name: neuvector-garage
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector-garage
+        run: bash ci/run.sh job neuvector-garage --image || test "$?" = 2
+      - name: Keep job-neuvector-garage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-garage
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-coredns:
+    name: neuvector-coredns
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector-coredns
+        run: bash ci/run.sh job neuvector-coredns --image || test "$?" = 2
+      - name: Keep job-neuvector-coredns
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-coredns
+          path: ci-out
+          retention-days: 30
+          if-no-files-found: ignore
+  neuvector-system:
+    name: neuvector-system
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source]
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run neuvector-system
+        run: bash ci/run.sh job neuvector-system --image || test "$?" = 2
+      - name: Keep job-neuvector-system
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-neuvector-system
           path: ci-out
           retention-days: 30
           if-no-files-found: ignore
@@ -308,7 +593,7 @@ jobs:
           if-no-files-found: ignore
   gate:
     name: gate
-    needs: [definition, code-rules, yamllint, checkov, sbom-source, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source, neuvector, nuclei]
+    needs: [definition, code-rules, yamllint, checkov, sbom-source, build-image, tests, shell-syntax, shellcheck, ruff, gitleaks, opengrep, grype-source, image-secrets, grype, sbom, image-unauthorized, image-hardening, neuvector-scan, neuvector-k3s, neuvector-registry, neuvector-garage, neuvector-coredns, neuvector-system, nuclei]
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '"ubuntu-latest"') }}
     timeout-minutes: 45

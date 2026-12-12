@@ -8,10 +8,10 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from jdub import JdubError
-from jdub.ci import LOGS, OUT, RESULTS, e2e, neuvector, table
+from jdub.ci import LOGS, OUT, RESULTS, e2e, image, neuvector, table
 from jdub.ci import jobs as checks
 from jdub.ci.jobs import Ctx
 from jdub.ci.table import Job
@@ -102,6 +102,22 @@ def read_result(ctx: Ctx, name: str) -> Dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def function_of(job: Job) -> Optional[Callable[[Ctx], int]]:
+    """Find the code of a job.
+
+    Inputs:
+        job: the job.
+    Returns:
+        Its own code, or for the job of one image of a group (neuvector-k3s) the code of the group run for that image; None when there is none.
+    Calls:
+        FUNCTIONS.get
+        neuvector.GROUPS.get
+    """
+    own = FUNCTIONS.get(job.name)
+    code = neuvector.GROUPS.get(job.group)
+    return own or (None if code is None else lambda ctx: code(ctx, job.leg))
+
+
 def run_job(ctx: Ctx, job: Job) -> int:
     """Run one job: show what it says, keep it in ci-out/logs, and write its result to ci-out/pipeline.
 
@@ -111,7 +127,7 @@ def run_job(ctx: Ctx, job: Job) -> int:
     Returns:
         The exit code of the job: 0 it passed (or a report job could not run), 1 a gate job did not pass, 2 a report job found problems.
     Calls:
-        FUNCTIONS.get
+        function_of - Find the code of a job.
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         folder - Make sure a folder of the run's output is there.
         time.monotonic - reads a steady clock for timing
@@ -123,7 +139,7 @@ def run_job(ctx: Ctx, job: Job) -> int:
         shown - Write a path the way the reports do: from the repository folder, with / between folders.
         json.dumps - writes JSON text
     """
-    function = FUNCTIONS.get(job.name)
+    function = function_of(job)
     if function is None:
         raise JdubError(f"the job {job.name} has no code in JDUB; the jobs that have are {', '.join(sorted(FUNCTIONS))}")
     log = folder(ctx, LOGS) / f"{job.name}.log"
@@ -345,4 +361,4 @@ def status(ctx: Ctx) -> int:
     return 0
 
 
-FUNCTIONS = {**checks.JOBS, **e2e.JOBS, **neuvector.JOBS, "gate": gate_job}
+FUNCTIONS = {**checks.JOBS, **e2e.JOBS, **image.JOBS, **neuvector.JOBS, "gate": gate_job}

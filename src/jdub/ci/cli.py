@@ -41,21 +41,26 @@ def show_list(cfg: Settings, env: Mapping[str, str], everything: bool, emit: Cal
     Returns:
         0.
     Calls:
-        table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         table.load - Read the shared pipeline file and JDUB's definition of which jobs it uses.
+        table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         checks.TOOLS.get
         yamlish.load_file - Read a YAML file.
         every_job - Read every job of the shared pipeline file, the ones JDUB does not use too.
     """
-    chosen = table.chosen(table.load(cfg), env)
+    pipe = table.load(cfg)
+    chosen = table.chosen(pipe, env)
     width = max(len(job.name) for job in chosen)
     emit(f"{'job'.ljust(width)}  {'stage'.ljust(16)}  {'mode'.ljust(6)}  tools")
     for job in chosen:
         emit(f"{job.name.ljust(width)}  {job.stage.ljust(16)}  {job.mode.ljust(6)}  {' '.join(checks.TOOLS.get(job.name, [])) or '-'}")
-    waiting = [job.name for job in table.load(cfg).jobs if job.when == "image" and job.name not in {one.name for one in chosen}]
-    if waiting:
+    waiting = [job.name for job in pipe.jobs if job.when == "image" and job.name not in {one.name for one in chosen}]
+    notes = [f"jobs that run only when a run asks for images (--image; Docker and a network are needed): {', '.join(waiting)}"] if waiting else []
+    notes += [f"{group.name}: one job for each image ({', '.join(job.name for job in pipe.jobs if job.group == group.name)}); jdub ci job {group.name} --image runs all of them in one go"
+              for group in pipe.groups]
+    if notes:
         emit("")
-        emit(f"jobs that run only when a run asks for images (--image; Docker and a network are needed): {', '.join(waiting)}")
+        for note in notes:
+            emit(note)
     if everything:
         listed = yamlish.load_file(str(cfg.root / "pipelines" / "definition.yaml"))["jobs"]
         emit("")
@@ -75,20 +80,30 @@ def find(cfg: Settings, env: Mapping[str, str], name: str) -> Job:
         env: the environment.
         name: the job.
     Returns:
-        The job with the mode of this run.
+        The job with the mode of this run. The name of a group (neuvector) gives the job that runs all of its jobs, one for each image, in one go.
     Calls:
-        table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
         table.load - Read the shared pipeline file and JDUB's definition of which jobs it uses.
+        table.chosen - List the jobs that run: the ones JDUB uses, with the mode of this run, minus the ones that are off.
+        table.whole - Find the job that runs every job of a group at once, when the run asks for it.
+        table.images_asked - Say whether a run asks for the jobs that scan the images of a release.
         JdubError - Something JDUB was asked to do cannot be done; the message says why and what to do next, and is shown as it is.
         every_job - Read every job of the shared pipeline file, the ones JDUB does not use too.
         yamlish.load_file - Read a YAML file.
     """
-    chosen = table.chosen(table.load(cfg), env)
+    pipe = table.load(cfg)
+    chosen = table.chosen(pipe, env)
     for job in chosen:
         if job.name == name:
             return job
-    if any(job.name == name and job.when == "image" for job in table.load(cfg).jobs):
+    whole = table.whole(pipe, name, env)
+    if whole is not None:
+        return whole
+    waiting = [job for job in (*pipe.jobs, *pipe.groups) if job.name == name and job.when == "image"]
+    if waiting and not table.images_asked(env):
         raise JdubError(f"the job {name} runs only when a run asks for images: jdub ci job {name} --image")
+    if waiting:
+        variables = " or ".join(f"PIPELINE_MODE_{word.upper().replace('-', '_')}" for word in (name, waiting[0].group) if word)
+        raise JdubError(f"the job {name} is off for this run: pipelines/definition.yaml or {variables} says off")
     if any(job.name == name for job in every_job(cfg)):
         listed = yamlish.load_file(str(cfg.root / "pipelines" / "definition.yaml"))["jobs"]
         why = (listed.get(name) or {}).get("reason") or "pipelines/definition.yaml does not list it as used"

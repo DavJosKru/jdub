@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 from jdub import JdubError
+from jdub.ci import image
 from jdub.ci import jobs as checks
 from jdub.ci import table
 from jdub.ci.table import Job, Table
@@ -17,17 +18,25 @@ DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 #
 HISTORY = ("gitleaks",)       # the jobs that read the whole history of the repository, so they get all of it
 IMAGE_MINUTES = 120           # a job that pulls and scans images is given more time than the 45 minutes of the others
 IMAGE_INPUT = ("  workflow_dispatch:", "    inputs:", "      image:",
-               "        description: Also run the jobs that scan the images a release carries (they need Docker and a network, and take a while)",
+               "        description: Also run the jobs that build and scan images, JDUB's own and the ones a release carries (they need Docker and a network, and take a while)",
                "        type: boolean", "        default: true")
 # When the images are scanned: on a push to main (unless the repository variable CI_SCAN_IMAGES is false) and in a run started by hand with the box ticked.
 IMAGES_ASKED = "(github.event_name == 'workflow_dispatch' && inputs.image) || (github.event_name == 'push' && vars.CI_SCAN_IMAGES != 'false')"
 IMAGE_IF = "${{ " + IMAGES_ASKED + " }}"
 IMAGE_ENV = "  PIPELINE_IMAGES: ${{ " + IMAGES_ASKED + " }}"
-IMAGE_NOTE = ("  # A job that scans images (neuvector) is in every run. It runs on a push to main and in a run started by hand with the box image ticked (it is ticked "
-              "from the start), and is skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves it out of a push. "
-              "The release workflow runs it as a job of its own.")
-IMAGE_NOTE_GITLAB = ("# A job that scans images (neuvector) runs on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and is not in a merge request. "
-                     "The variable CI_SCAN_IMAGES set to false leaves it out of main.")
+BULK = "bulk-build-image"      # the artifact that carries the image from the job that builds it to the jobs that scan it
+ARCHIVE_ENV = "  CI_IMAGE_ARCHIVE: ${{ vars.CI_IMAGE_ARCHIVE || 'true' }}"
+ARCHIVE_IF = "env.CI_IMAGE_ARCHIVE != 'false'"
+IMAGE_NOTE = ("  # The jobs that build and scan images are in every run: build-image makes JDUB's own image (the toolbox) and image-secrets, grype, sbom, neuvector-scan, image-hardening and image-unauthorized scan it, as "
+              "SAM's pipeline does for SAM's; neuvector-IMAGE scans each image JDUB uses, one job for each. They run on a push to main and in a run started by hand with the box "
+              "image ticked (it is ticked from the start), and are skipped in a pull request. The repository variable CI_SCAN_IMAGES set to false leaves them out of a push. "
+              "The jobs run on machines that start empty, so the image travels from build-image to the jobs that scan it as the artifact " + BULK + " (one day); the repository "
+              "variable CI_IMAGE_ARCHIVE set to false leaves it out, for a runner of your own that takes all the jobs and keeps the image in its engine. "
+              "The release workflow runs them as jobs of its own.")
+IMAGE_NOTE_GITLAB = ("# The jobs that build and scan images (build-image, image-secrets, grype, sbom, neuvector-scan, image-hardening and image-unauthorized for JDUB's own image, neuvector-IMAGE for each image JDUB uses) "
+                     "run on main and in a pipeline started with the variable PIPELINE_IMAGES set to true, and are not in a merge request. The variable CI_SCAN_IMAGES set to false "
+                     "leaves them out of main. The image stays in the engine of the runner that built it, so one runner has to take them all; the variable CI_IMAGE_ARCHIVE set "
+                     "to true (a CI/CD variable of the project) saves it as ci-out/image.tar, which the jobs that scan it take from build-image, if the limit of your artifacts allows.")
 RUNNER = "${{ fromJSON(vars.CI_RUNNER && (startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || format('[{0}]', vars.CI_RUNNER)) || '\"ubuntu-latest\"') }}"
 RUNNER_NOTE = (
     "  # Where the jobs run: the machines of the forge, unless the repository variable CI_RUNNER holds a JSON list of runner labels (for example\n"
@@ -79,12 +88,14 @@ def action_job(pipe: Table, jobs: List[Job], job: Job) -> List[str]:
         job: this one.
     Returns:
         Its lines. It waits for the jobs of the stages before its own (see waits); the gate stage also runs when one of them failed, and reads their artifacts. A job that
-        runs only when images are asked for says so in its if, is given more time and is run with --image.
+        runs only when images are asked for says so in its if, is given more time and is run with --image. The job that builds the image also keeps it as an artifact of
+        its own (BULK) and leaves it out of its reports; the jobs that scan the image take that artifact before they start.
     Calls:
         waits - Name the jobs a job waits for in a workflow, without the ones that run only when asked.
     """
     earlier = waits(pipe, jobs, job)
     asked = job.when == "image"
+    builds = any(one.name == image.BUILDER for one in jobs)
     lines = [f"  {job.name}:", f"    name: {job.name}"]
     lines += [f"    needs: [{', '.join(earlier)}]"] if earlier else []
     lines += ["    if: ${{ !cancelled() }}"] if job.stage in pipe.always else []
@@ -95,9 +106,17 @@ def action_job(pipe: Table, jobs: List[Job], job: Job) -> List[str]:
     if job.stage == pipe.gate_stage:
         lines += ["      - name: Get the results of the jobs", f"        uses: {DOWNLOAD}", "        with:", "          pattern: job-*", "          path: ci-out",
                   "          merge-multiple: true"]
+    if builds and job.name in image.READERS:
+        lines += [f"      - name: Get the image of {image.BUILDER}", f"        if: needs.{image.BUILDER}.result != 'skipped' && {ARCHIVE_IF}", "        continue-on-error: true", f"        uses: {DOWNLOAD}",
+                  "        with:", f"          name: {BULK}", "          path: ci-out"]
     command = f"bash ci/run.sh job {job.name}" + (" --image" if asked else "") + (' || test "$?" = 2' if job.mode == "report" else "")
-    return lines + [f"      - name: Run {job.name}", f"        run: {command}", f"      - name: Keep job-{job.name}", "        if: always()", f"        uses: {UPLOAD}",
-                    "        with:", f"          name: job-{job.name}", "          path: ci-out", "          retention-days: 30", "          if-no-files-found: ignore"]
+    keeps = ["          path: |", "            ci-out", f"            !ci-out/{image.ARCHIVE}"] if job.name == image.BUILDER else ["          path: ci-out"]
+    lines += [f"      - name: Run {job.name}", f"        run: {command}", f"      - name: Keep job-{job.name}", "        if: always()", f"        uses: {UPLOAD}",
+              "        with:", f"          name: job-{job.name}", *keeps, "          retention-days: 30", "          if-no-files-found: ignore"]
+    if job.name == image.BUILDER:
+        lines += [f"      - name: Keep {BULK}", f"        if: always() && {ARCHIVE_IF}", f"        uses: {UPLOAD}", "        with:", f"          name: {BULK}",
+                  f"          path: ci-out/{image.ARCHIVE}", "          compression-level: 0", "          retention-days: 1", "          if-no-files-found: ignore"]
+    return lines
 
 
 def actions(pipe: Table, jobs: List[Job], forge: str) -> str:
@@ -115,9 +134,10 @@ def actions(pipe: Table, jobs: List[Job], forge: str) -> str:
         action_job - Write one job of a GitHub or Gitea workflow.
     """
     images = any(job.when == "image" for job in jobs)
+    builds = any(job.name == image.BUILDER for job in jobs)
     lines = [header(forge).rstrip("\n"), "name: Pipeline", "on:", "  push:", "    branches: [main]", "  pull_request:", *(IMAGE_INPUT if images else ("  workflow_dispatch:",)),
              "permissions:", "  contents: read", "concurrency:", "  group: pipeline-${{ github.ref }}", "  cancel-in-progress: true", "env:", f"  PIPELINE_FORGE: {forge}",
-             *([IMAGE_ENV] if images else []), "jobs:", RUNNER_NOTE.rstrip("\n"), *([IMAGE_NOTE] if images else [])]
+             *([IMAGE_ENV] if images else []), *([ARCHIVE_ENV] if builds else []), "jobs:", RUNNER_NOTE.rstrip("\n"), *([IMAGE_NOTE] if images else [])]
     for job in jobs:
         lines += action_job(pipe, jobs, job)
     return "\n".join(lines) + "\n"
@@ -132,8 +152,9 @@ def gitlab_job(pipe: Table, jobs: List[Job], job: Job, tag: str) -> List[str]:
         job: this one.
         tag: the tag of the runners that take the jobs.
     Returns:
-        Its lines. The gate stage takes the artifacts of the jobs before it and runs when one of them failed; the others take none. A job that runs only when images are
-        asked for has a rule that says so, is given more time and is run with --image.
+        Its lines. The gate stage takes the artifacts of the jobs before it and runs when one of them failed; the others take none, except the jobs that scan the image,
+        which take the ones of the job that builds it (the archive, when CI_IMAGE_ARCHIVE is true). A job that runs only when images are asked for has a rule that says so,
+        is given more time and is run with --image.
     Calls:
         table.before - Name the jobs a job waits for: every job of the stages before its own.
     """
@@ -143,7 +164,8 @@ def gitlab_job(pipe: Table, jobs: List[Job], job: Job, tag: str) -> List[str]:
     lines = [f"{job.name}:", f"  stage: {job.stage}", f"  tags: [{tag}]", f"  timeout: {IMAGE_MINUTES if asked else 45} minutes"]
     lines += ["  rules:", '    - if: $PIPELINE_IMAGES == "true"'] if asked else []
     if earlier:
-        lines += ["  needs:"] + [f"    - {{job: {name}, optional: true}}" if gate else f"    - {{job: {name}, artifacts: false, optional: true}}" for name in earlier]
+        lines += ["  needs:"] + [f"    - {{job: {name}, optional: true}}" if gate or (job.name in image.READERS and name == image.BUILDER) else f"    - {{job: {name}, artifacts: false, optional: true}}"
+                                for name in earlier]
     lines += ["  when: always"] if job.stage in pipe.always else []
     lines += ["  script:", f"    - bash ci/run.sh job {job.name}" + (" --image" if asked else "")]
     lines += ["  allow_failure:", "    exit_codes: 2"] if job.mode == "report" else []
@@ -173,7 +195,8 @@ def gitlab(pipe: Table, jobs: List[Job], tag: str) -> str:
              *(['    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_SCAN_IMAGES != "false"', "      variables:",
                 '        PIPELINE_IMAGES: "true"'] if images else []),
              '    - if: $CI_COMMIT_BRANCH == "main"', "    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/", "stages:"] + [f"  - {stage}" for stage in stages]
-    lines += ["variables:", "  PIPELINE_FORGE: gitlab", '  GIT_DEPTH: "0"'] + (['  PIPELINE_IMAGES: "false"'] if images else [])
+    builds = any(job.name == image.BUILDER for job in jobs)
+    lines += ["variables:", "  PIPELINE_FORGE: gitlab", '  GIT_DEPTH: "0"'] + (['  PIPELINE_IMAGES: "false"'] if images else []) + (['  CI_IMAGE_ARCHIVE: "false"'] if builds else [])
     for job in jobs:
         lines += gitlab_job(pipe, jobs, job, tag)
     return "\n".join(lines) + "\n"

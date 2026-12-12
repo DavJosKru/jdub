@@ -1230,6 +1230,28 @@ class PinTests(Base):
         change(self.lab, "pipelines/definition.yaml", line, "  e2e-sam: {use: false, stage: e2e}")
         self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml: the job e2e-sam is off and gives no reason"])
 
+    def test_a_shared_job_with_a_mode_or_a_when_that_does_not_exist_is_found(self):
+        """A taken job may say how it runs: report or gate, and always or only when images are asked for.
+
+        Inputs:
+            None.
+        Returns:
+            Nothing.
+        Calls:
+            change - Replace a piece of text in a file of a lab, which must be there exactly once.
+            self.assertEqual
+            pin.check
+        """
+        line = "  ruff: {use: true, stage: unit-test}"
+        change(self.lab, "pipelines/definition.yaml", line, "  ruff: {use: true, stage: unit-test, mode: gate, when: image}")
+        self.assertEqual(pin.check(self.cfg), [])
+        change(self.lab, "pipelines/definition.yaml", "mode: gate, when: image}", "mode: loud, when: image}")
+        self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml: the job ruff has the mode 'loud' and runs when 'image': a mode is report or gate, and when is image or nothing"])
+        change(self.lab, "pipelines/definition.yaml", "mode: loud, when: image}", "when: sometimes}")
+        self.assertEqual(pin.check(self.cfg), ["pipelines/definition.yaml: the job ruff has the mode 'report' and runs when 'sometimes': a mode is report or gate, and when is image or nothing"])
+        change(self.lab, "pipelines/definition.yaml", "when: sometimes}", "mode: off}")
+        self.assertEqual(len(pin.check(self.cfg)), 1, "off is a mode of a run, and a job that is not wanted is use: false")
+
     def test_an_own_job_is_checked_for_its_stage_its_mode_its_files_and_its_reason(self):
         """An own job is checked for its stage, mode, files and reason.
 

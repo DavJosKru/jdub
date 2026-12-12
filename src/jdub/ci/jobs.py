@@ -18,7 +18,8 @@ SKIP = {".git", "ci-out", "__pycache__", "node_modules", ".venv", "seed-out", ".
 YAMLLINT = "{extends: relaxed, rules: {line-length: disable, colons: {max-spaces-after: -1}, commas: {max-spaces-after: -1}}}"
 EMPTY_SARIF = '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"%s"}},"results":[]}]}\n'
 TOOLS = {"shellcheck": ["shellcheck"], "ruff": ["python"], "yamllint": ["python"], "checkov": ["checkov"], "gitleaks": ["gitleaks"],
-         "opengrep": ["opengrep"], "sbom-source": ["syft"], "grype-source": ["grype"], "nuclei": ["nuclei", "nuclei-templates"]}       # job -> the tools of the lock files it needs
+         "opengrep": ["opengrep"], "sbom-source": ["syft"], "grype-source": ["grype"], "nuclei": ["nuclei", "nuclei-templates"],
+         "grype": ["grype"], "sbom": ["syft"], "image-secrets": ["gitleaks"]}       # job -> the tools of the lock files it needs
 TOOLS_OF = {"ruff": "python", "yamllint": "python"}      # a program that is installed under another name than its own
 
 
@@ -383,6 +384,34 @@ def sbom_source(ctx: Ctx) -> int:
     return ctx.call(argv, extra={"SYFT_CHECK_FOR_APP_UPDATE": "false"})
 
 
+def run_grype(ctx: Ctx, source: str, report: Path) -> int:
+    """Run Grype on a source and keep its JSON report, telling a missing database from a failure.
+
+    Grype reads the database of vulnerabilities that it keeps in CI_HOME.
+
+    Inputs:
+        ctx: the context.
+        source: what Grype reads: sbom:FILE, docker-archive:FILE or docker:IMAGE.
+        report: the file that gets the report. It is removed when Grype fails.
+    Returns:
+        0 when Grype ran, whatever it found (the gate judges how a job ended, not what it found: milestone M8), otherwise 1; 127 when it is not installed or has no database
+        of vulnerabilities and cannot fetch one.
+    Calls:
+        Path - builds a filesystem path
+    """
+    if not ctx.need("grype"):
+        return 127
+    extra = {"GRYPE_CHECK_FOR_APP_UPDATE": "false", "GRYPE_DB_CACHE_DIR": str(Path(ctx.env["CI_HOME"]) / "grype-db")}
+    said: List[str] = []
+    code = ctx.call(["grype", source, "-o", "json"], to=report, extra=extra, keep=said)
+    if code:
+        report.unlink(missing_ok=True)
+    if code and any("vulnerability db" in line for line in said):
+        ctx.emit("ci: Grype has no database of vulnerabilities and could not fetch one, so it did not run; a computer with a network fetches it (GRYPE_DB_CACHE_DIR)")
+        return 127
+    return 1 if code else 0
+
+
 def grype_source(ctx: Ctx) -> int:
     """Look for known vulnerabilities in the declared packages with Grype.
 
@@ -393,23 +422,15 @@ def grype_source(ctx: Ctx) -> int:
     Returns:
         0 when Grype ran, whatever it found (the gate judges how a job ended, not what it found: milestone M8), otherwise 1; 127 when it is not installed or has no database and cannot fetch one.
     Calls:
-        Path - builds a filesystem path
+        run_grype - Run Grype on a source and keep its JSON report, telling a missing database from a failure.
     """
     if not ctx.need("grype"):
         return 127
-    source, report = ctx.out / "sbom-source.cdx.json", ctx.out / "grype-source.json"
+    source = ctx.out / "sbom-source.cdx.json"
     if not source.is_file() or source.stat().st_size == 0:
         ctx.emit("ci: ci-out/sbom-source.cdx.json is missing; the job sbom-source makes it (./ci/run.sh job sbom-source)")
         return 1
-    extra = {"GRYPE_CHECK_FOR_APP_UPDATE": "false", "GRYPE_DB_CACHE_DIR": str(Path(ctx.env["CI_HOME"]) / "grype-db")}
-    said: List[str] = []
-    code = ctx.call(["grype", f"sbom:{source}", "-o", "json"], to=report, extra=extra, keep=said)
-    if code:
-        report.unlink(missing_ok=True)
-    if code and any("vulnerability db" in line for line in said):
-        ctx.emit("ci: Grype has no database of vulnerabilities and could not fetch one, so it did not run; a computer with a network fetches it (GRYPE_DB_CACHE_DIR)")
-        return 127
-    return 1 if code else 0
+    return run_grype(ctx, f"sbom:{source}", ctx.out / "grype-source.json")
 
 
 def checkov(ctx: Ctx) -> int:

@@ -2,6 +2,10 @@
 # Every job of the shared file must be listed here, with use: true, or use: false and the reason, so that a job SAM adds is never missed.
 # A job that is on is run by ci/run.sh, which reads the shared file for its stage, its command and its mode; JDUB's scripts are in the folder ci.
 # What is off is off for a reason that is written next to it, and the reasons are the list of what JDUB's pipeline does not do yet.
+# A job that is on may say more: when: image (it runs only when a run asks for images, as the stages build and scan-image do for SAM: Docker and a network are needed) and
+# mode: report or gate (how it runs here, in place of the mode of the shared file). The jobs of JDUB's own image, the toolbox, are on that way: build-image makes it (image/Containerfile),
+# and grype, sbom, image-secrets, neuvector-scan, image-hardening and image-unauthorized scan it, the same jobs as SAM's pipeline runs on SAM's image. build-image, grype, sbom, image-hardening and image-unauthorized report until the image has been built and
+# scanned once on a real runner, and then they take the modes of the shared file, which gate. The images of the seed have jobs of their own (neuvector-IMAGE, under own below).
 schemaVersion: 1
 shared: pipelines/shared/pipeline.env
 tools: vars/tools.lock
@@ -9,11 +13,11 @@ python-tools: vars/tools-python.lock
 jobs:
   definition: {use: true, stage: .pre}
   runner: {use: false, stage: .pre, reason: "it looks at the computer a job runs on; JDUB's jobs install what they need themselves (ci/install-tools.sh) and say what is missing"}
-  hadolint: {use: false, stage: compliance-check, reason: "JDUB has no Dockerfile: it is a folder of files, and the images in its seed are other projects' (the release gate of milestone M8 judges those)"}
+  hadolint: {use: false, stage: compliance-check, reason: "it lints Dockerfiles; JDUB's one recipe for an image, image/Containerfile, has no job for it yet (the job is not written), and the images in its seed are other projects' (the release gate of milestone M8 judges those)"}
   retry-rules: {use: false, stage: compliance-check, reason: "it holds SAM's code to SAM's rule for trying network calls again; JDUB's one network command, seed build, has its own tests"}
   code-rules: {use: true, stage: compliance-check}
   decisions: {use: false, stage: compliance-check, reason: "it reads SAM's decision records in SAM's format; JDUB's decisions are one page, docs/dev/EVALUATION.md, which jdub lint docs reads"}
-  tool-locks: {use: false, stage: compliance-check, reason: "it checks that every tool of SAM's image has a row in a lock file; JDUB's image-less pipeline installs from the two lock files and stops when a row is missing"}
+  tool-locks: {use: false, stage: compliance-check, reason: "it checks that every tool of SAM's image has a row in a lock file; JDUB's pipeline installs from the two lock files and stops when a row is missing"}
   commit-messages: {use: false, stage: compliance-check, reason: "SAM's commit rules need SAM's checker (scripts/commitcheck.py), which JDUB does not have yet"}
   find-unauthorized: {use: false, stage: compliance-check, reason: "the words and files SAM forbids are SAM's list; JDUB's own rules are jdub lint names, neutral and airgap, which code-rules runs"}
   yamllint: {use: true, stage: compliance-check}
@@ -22,7 +26,7 @@ jobs:
   checkov: {use: true, stage: compliance-check}
   sbom-source: {use: true, stage: compliance-check}
   pinned-urls: {use: false, stage: compliance-check, reason: "it asks servers whether the pinned downloads still exist; JDUB's pins are bundles/lock.json, which seed build checks when it downloads"}
-  build-image: {use: false, stage: build, reason: "JDUB is not an image: its release job (decision 23) makes the program, the seed and the installer"}
+  build-image: {use: true, stage: build, when: image, mode: report}
   tests: {use: true, stage: unit-test}
   shell-syntax: {use: true, stage: unit-test}
   shellcheck: {use: true, stage: unit-test}
@@ -30,14 +34,14 @@ jobs:
   gitleaks: {use: true, stage: sca}
   opengrep: {use: true, stage: sca}
   grype-source: {use: true, stage: sca}
-  image-secrets: {use: false, stage: scan-image, reason: "JDUB builds no image; the release gate of milestone M8 scans the images of its seed"}
-  grype: {use: false, stage: scan-image, reason: "JDUB builds no image; the release gate of milestone M8 scans the images of its seed"}
-  oscap: {use: false, stage: scan-image, reason: "JDUB builds no image; the release gate of milestone M8 checks the images of its seed against the STIG"}
-  sbom: {use: false, stage: scan-image, reason: "JDUB builds no image; sbom-source lists what its own source declares"}
-  image-unauthorized: {use: false, stage: scan-image, reason: "JDUB builds no image"}
-  image-hardening: {use: false, stage: scan-image, reason: "JDUB builds no image; the hardening of the seed's images is milestone M8"}
-  clamav-scan: {use: false, stage: scan-image, reason: "JDUB builds no image; scanning the release files for malware arrives with the release gate (milestone M8)"}
-  neuvector-scan: {use: false, stage: scan-image, reason: "JDUB builds no image; its own job neuvector scans the images of its seed with the same scanner, and the command that SAM's job calls for the image SAM builds (jdub ci scan) is JDUB's"}
+  image-secrets: {use: true, stage: scan-image, when: image}
+  grype: {use: true, stage: scan-image, when: image, mode: report}
+  oscap: {use: false, stage: scan-image, reason: "it checks a RHEL 9 image against the STIG inside a throwaway container of the image, with the content of the lock file (ssg-rhel9): the job for JDUB's image is not written yet, and the seed's images are not RHEL (milestone M8)"}
+  sbom: {use: true, stage: scan-image, when: image, mode: report}
+  image-unauthorized: {use: true, stage: scan-image, when: image, mode: report}
+  image-hardening: {use: true, stage: scan-image, when: image, mode: report}
+  clamav-scan: {use: false, stage: scan-image, reason: "it needs the scanner of ClamAV as an image and its signatures (a pack of the scan-data folder in SAM), and JDUB carries neither yet; scanning the release files for malware arrives with the release gate (milestone M8)"}
+  neuvector-scan: {use: true, stage: scan-image, when: image}
   e2e-sam: {use: false, stage: e2e, reason: "it tests SAM's own terminal; JDUB's end-to-end test is the acceptance run (jdub accept), which the release job runs on the files it publishes"}
   e2e-real: {use: false, stage: e2e, reason: "it is SAM's run with the real models, and it is off in the shared pipeline; JDUB's real run is jdub accept in the release job"}
   nuclei: {use: true, stage: e2e}
@@ -51,6 +55,8 @@ jobs:
 # Jobs that only JDUB runs: SAM's pipeline does not have them, so they are not in the shared file. Each says its stage (one of the shared stages), its mode, the files it leaves in ci-out and
 # why it is JDUB's. A job with when: image runs only when a run asks for images (./ci/run.sh pipeline --image, a push to main on a forge or a run of it started by hand with images
 # asked for, and the release workflow), because it needs Docker and a network. The files of the forges list it, so it is in every run and is skipped unless it is asked for (a pull
-# request skips it).
+# request skips it). each: images makes one job for each image JDUB uses, named after the job and the image: the keys of bundles/lock.json (k3s, registry, garage, coredns) and system,
+# the system images of k3s. {leg} in the files is the image. A new image in the lock gets its job when the files of the forges are written again (jdub ci export), and a test fails until
+# they are. The name of the job without an image (jdub ci job neuvector --image) runs all of them in one go, with the files of the name alone.
 own:
-  neuvector: {stage: scan-image, mode: report, when: image, artifacts: "ci-out/neuvector.json ci-out/neuvector/", reason: "JDUB builds no image; a release carries the images of its seed (k3s, the registry, Garage, CoreDNS) and the system images of k3s, and this job scans them with NeuVector's scanner before the release; SAM's job neuvector-scan scans the image SAM builds with the same code (jdub ci scan), and the gate for known vulnerabilities in that image stays Grype"}
+  neuvector: {stage: scan-image, mode: report, when: image, each: images, artifacts: "ci-out/neuvector-{leg}.json ci-out/neuvector/", reason: "the images of the seed are other projects' images and a release carries them (k3s, the registry, Garage, CoreDNS, and the system images of k3s), so each has a job of its own that scans it with NeuVector's scanner before the release (neuvector-k3s, neuvector-registry, neuvector-garage, neuvector-coredns, neuvector-system); the shared jobs build-image, image-secrets, grype, sbom and neuvector-scan are for the image JDUB builds itself, the toolbox, as in SAM's pipeline for SAM's image: neuvector-scan runs the same code (jdub ci scan), and the gate judges the report of that scan on a release, as it judges the one of Grype"}
